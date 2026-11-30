@@ -27,7 +27,19 @@ type Open struct {
 	// is reached with `claude attach <JobID>` rather than resumed.
 	Kind  string `json:"kind"`
 	JobID string `json:"jobId"`
+	// Status is what the process says it is doing ("busy", "idle", ...), and
+	// Written when the file was last written. The CLI rewrites the file when
+	// the status changes, so a turn's last entry and the switch to idle land
+	// together, and an idle process has added no turn to any transcript since.
+	Status  string    `json:"status"`
+	Written time.Time `json:"-"`
 }
+
+// Quiet reports whether the process is between turns: idle, or a spare the
+// CLI keeps ready that holds no conversation yet. Any other status, an
+// unknown one included, counts as working, which can only report a
+// conversation busy by mistake, never free.
+func (o Open) Quiet() bool { return o.Status == "idle" || o.Status == "shell" }
 
 // Started is StartedAt as a time, or the zero time if the CLI did not record one.
 func (o Open) Started() time.Time {
@@ -87,6 +99,9 @@ func claudeOpen(home string) map[int]Open {
 		// process whose id it is filed under and nothing here can be trusted.
 		if json.Unmarshal(raw, &rec) != nil || rec.PID != pid || rec.SessionID == "" {
 			continue
+		}
+		if info, err := de.Info(); err == nil {
+			rec.Written = info.ModTime()
 		}
 		out[pid] = rec
 	}

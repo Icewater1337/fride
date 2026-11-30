@@ -98,3 +98,20 @@ func TestOpenByPIDKnowsABackgroundSession(t *testing.T) {
 		t.Errorf("got kind %q job %q, want bg / bg01", o.Kind, o.JobID)
 	}
 }
+
+// Whether a process is between turns, and since when, decides whether it can
+// be writing a conversation the registry does not name.
+func TestOpenByPIDKnowsWhetherAProcessIsBetweenTurns(t *testing.T) {
+	home := t.TempDir()
+	pid := os.Getpid()
+	writeSession(t, home, fmt.Sprint(pid), fmt.Sprintf(`{"pid":%d,"sessionId":"s","status":"idle"}`, pid))
+	o := OpenByPID(Claude, home)[pid]
+	if !o.Quiet() || o.Written.IsZero() {
+		t.Errorf("got status %q written %v, want idle with the file's time", o.Status, o.Written)
+	}
+	for _, status := range []string{"busy", "", "compacting"} {
+		if (Open{Status: status}).Quiet() {
+			t.Errorf("%q counts as between turns", status)
+		}
+	}
+}

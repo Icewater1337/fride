@@ -645,9 +645,8 @@ type liveness struct {
 	// background: the ones among open held by a background session of the CLI,
 	// with the job id that `claude attach` takes.
 	background map[string]string
-	// since is when the oldest agent process still running in this workspace
-	// started, or the zero time when none is.
-	since time.Time
+	// agents are the agent processes still running in this workspace.
+	agents []agent.Open
 }
 
 func (s *Server) liveness(slug string) liveness {
@@ -667,11 +666,8 @@ func (s *Server) liveness(slug string) liveness {
 		if o.Kind == "bg" && o.JobID != "" {
 			l.background[o.SessionID] = o.JobID
 		}
-		if !agent.Under(o.CWD, dir) {
-			continue
-		}
-		if st := o.Started(); !st.IsZero() && (l.since.IsZero() || st.Before(l.since)) {
-			l.since = st
+		if agent.Under(o.CWD, dir) {
+			l.agents = append(l.agents, o)
 		}
 	}
 	return l
@@ -693,13 +689,28 @@ func (l liveness) busyReason(rec agent.Recorded) string {
 	// changes, not on every turn, so it can still name a conversation the
 	// process has since left — which is the very case this exists to catch. The
 	// dating is what closes that gap: a transcript that begins after a live
-	// agent in this workspace did was begun BY one of them, mid-session, by a
-	// /clear. Nothing that exited earlier could have written it.
-	if !rec.Started.IsZero() && !l.since.IsZero() && rec.Started.After(l.since) {
+	// agent in this workspace did may have been begun BY it, mid-session, by a
+	// /clear. Not by one that has been idle since before the transcript's last
+	// turn, though: an idle process writes no turns. That one is typically a
+	// background session of the CLI, which outlives a fride restart, idling
+	// beside the conversations of the tabs the restart ended.
+	for _, a := range l.agents {
+		st := a.Started()
+		if rec.Started.IsZero() || st.IsZero() || !rec.Started.After(st) {
+			continue
+		}
+		if a.Quiet() && !a.Written.IsZero() && rec.LastActivity.After(a.Written.Add(statusLag)) {
+			continue
+		}
 		return "an agent still running in this workspace started it, so it is open there"
 	}
 	return ""
 }
+
+// statusLag is how much later than the switch to idle a turn's last entry may
+// be stamped and still be that turn's: the two are written within a second of
+// each other, and the registry's file time can be coarser than that.
+const statusLag = 2 * time.Minute
 
 // resumableAll lists the conversations recorded for the workspace by whichever
 // agent the task uses. Each CLI keeps its own store in its own shape; the
