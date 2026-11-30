@@ -102,6 +102,9 @@ type Check struct {
 	// Log is the tail of its log (see Tail), "" when it has none FrIDE can
 	// read: a status reported by an outside CI, or a log that failed to load.
 	Log string `json:"log,omitempty"`
+	// Tried is whether a log fetch was made, whatever came of it. A record
+	// stored before this field existed reads as not tried: fetched once more.
+	Tried bool `json:"tried,omitempty"`
 }
 
 // Review is a review that requests changes.
@@ -286,14 +289,15 @@ func samePR(prev, pr *PR) *PR {
 	return prev
 }
 
-// knownLog is the check of prev with this URL, whose log was already read
-// (or failed to be): a job's log does not change once it has failed.
+// knownLog is the check of prev with this URL, whose log was already tried
+// (read, or failed to be): a job's log does not change once it has failed.
+// A check skipped for maxLogs is not known, and is fetched on a later look.
 func knownLog(prev *PR, url string) (Check, bool) {
 	if prev == nil || url == "" {
 		return Check{}, false
 	}
 	for _, c := range prev.Failed {
-		if c.URL == url {
+		if c.URL == url && c.Tried {
 			return c, true
 		}
 	}
