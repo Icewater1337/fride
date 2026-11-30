@@ -25,7 +25,9 @@ func TestBusyReasonCatchesAConversationBornMidSession(t *testing.T) {
 		claimed:  map[string]bool{"A": true},
 		released: map[string]bool{},
 		open:     map[string]bool{"A": true},
-		since:    at("2026-08-31T11:17:47+02:00"),
+		// Idle again, but since B's last turn: that turn may have been its own.
+		agents: []agent.Open{{StartedAt: at("2026-08-31T11:17:47+02:00").UnixMilli(),
+			Status: "idle", Written: at("2026-08-31T15:06:01+02:00")}},
 	}
 	b := agent.Recorded{
 		ID:           "B",
@@ -42,7 +44,7 @@ func TestBusyReasonLeavesOlderConversationsAlone(t *testing.T) {
 		claimed:  map[string]bool{},
 		released: map[string]bool{},
 		open:     map[string]bool{},
-		since:    at("2026-08-31T11:17:47+02:00"),
+		agents:   []agent.Open{{StartedAt: at("2026-08-31T11:17:47+02:00").UnixMilli()}},
 	}
 	// Recorded a week before anything now running: resuming it is the whole
 	// point of the button and must stay possible.
@@ -61,7 +63,7 @@ func TestBusyReasonTrustsAWatchedExitOverTheDating(t *testing.T) {
 		claimed:  map[string]bool{},
 		released: map[string]bool{"gone": true},
 		open:     map[string]bool{"gone": true},
-		since:    at("2026-08-31T11:17:47+02:00"),
+		agents:   []agent.Open{{StartedAt: at("2026-08-31T11:17:47+02:00").UnixMilli()}},
 	}
 	// Started after a live agent AND still named by the CLI's registry, but its
 	// process was watched exiting. Stale files lose to what was observed;
@@ -69,6 +71,36 @@ func TestBusyReasonTrustsAWatchedExitOverTheDating(t *testing.T) {
 	rec := agent.Recorded{ID: "gone", Started: at("2026-08-31T14:00:00+02:00")}
 	if why := l.busyReason(rec); why != "" {
 		t.Errorf("got %q, want it offered", why)
+	}
+}
+
+// A background session of the CLI outlives a fride restart; the tabs do not.
+// Their conversations, begun after the background session started, were
+// blocked as if it had begun them, though it had sat idle since long before
+// their last turn.
+func TestBusyReasonOffersWhatAnIdleAgentCannotHaveWritten(t *testing.T) {
+	l := liveness{
+		claimed: map[string]bool{}, released: map[string]bool{}, open: map[string]bool{"bg": true},
+		agents: []agent.Open{{SessionID: "bg", Kind: "bg", StartedAt: at("2026-11-28T16:51:48+01:00").UnixMilli(),
+			Status: "idle", Written: at("2026-11-28T18:01:48+01:00")}},
+	}
+	rec := agent.Recorded{ID: "tab", Started: at("2026-11-29T09:00:00+01:00"), LastActivity: at("2026-11-30T13:13:00+01:00")}
+	if why := l.busyReason(rec); why != "" {
+		t.Errorf("got %q, want it offered", why)
+	}
+}
+
+// A working agent may be in the middle of a long turn in a conversation it
+// began by /clear: its last status change says nothing about that turn.
+func TestBusyReasonKeepsWhatAWorkingAgentMayBeWriting(t *testing.T) {
+	l := liveness{
+		claimed: map[string]bool{}, released: map[string]bool{}, open: map[string]bool{"A": true},
+		agents: []agent.Open{{SessionID: "A", StartedAt: at("2026-11-30T09:00:00+01:00").UnixMilli(),
+			Status: "busy", Written: at("2026-11-30T12:00:00+01:00")}},
+	}
+	rec := agent.Recorded{ID: "B", Started: at("2026-11-30T10:00:00+01:00"), LastActivity: at("2026-11-30T12:40:00+01:00")}
+	if l.busyReason(rec) == "" {
+		t.Error("a busy agent may be writing B and must keep it")
 	}
 }
 
