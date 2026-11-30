@@ -194,6 +194,7 @@ func (c Client) gitlab(ctx context.Context, t Target, prev *PR, reviews bool) (*
 				ch = known
 			} else if fetched < maxLogs {
 				fetched++
+				ch.Tried = true
 				out, err := c.Run(ctx, t.Dir, t.Env, "glab", "api", "--hostname", t.Host,
 					proj+"/jobs/"+strconv.Itoa(j.ID)+"/trace")
 				if err != nil {

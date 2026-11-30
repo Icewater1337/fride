@@ -99,6 +99,7 @@ func (c Client) github(ctx context.Context, t Target, prev *PR, reviews bool) (*
 			continue
 		}
 		fetched++
+		pr.Failed[i].Tried = true
 		log, err := c.Run(ctx, t.Dir, t.Env, "gh", "api", "--hostname", host,
 			"repos/"+repo+"/actions/jobs/"+job+"/logs")
 		if err != nil {

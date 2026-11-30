@@ -681,3 +681,37 @@ func TestGitLabStacked(t *testing.T) {
 		}
 	}
 }
+
+// fride#272: with more failed jobs than maxLogs, the ones skipped on one look
+// are read on the next, three at most each time.
+func TestGitHubLogsPastTheCapAreFetchedLater(t *testing.T) {
+	var checks []string
+	f := &fakeRun{t: t}
+	for i := 1; i <= 5; i++ {
+		checks = append(checks, fmt.Sprintf(`{"__typename": "CheckRun", "name": "j%d", "workflowName": "CI",
+		  "status": "COMPLETED", "conclusion": "FAILURE", "detailsUrl": "https://github.com/acme/backend/actions/runs/1/job/%d"}`, i, i))
+		f.on(fmt.Sprintf("actions/jobs/%d/logs", i), fmt.Sprintf("2026-01-01T11:00:00Z log %d\n", i))
+	}
+	f.on("gh api graphql", ghThreadsOut).on("gh pr list", `[{"number": 7, "url": "https://github.com/acme/backend/pull/7", "state": "OPEN",
+	  "headRefName": "feat/login", "baseRefName": "main", "statusCheckRollup": [`+strings.Join(checks, ",")+`]}]`)
+	c := Client{Run: f.run}
+	pr, err := c.Lookup(context.Background(), ghTarget(), nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := f.count("logs"); n != 3 {
+		t.Fatalf("look 1 read %d logs, want 3", n)
+	}
+	pr, err = c.Lookup(context.Background(), ghTarget(), pr, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := f.count("logs"); n != 5 {
+		t.Fatalf("after look 2 %d logs were read, want 5 (3 + the other 2)", n)
+	}
+	for _, ch := range pr.Failed {
+		if ch.Log == "" {
+			t.Errorf("no log for %+v", ch)
+		}
+	}
+}
