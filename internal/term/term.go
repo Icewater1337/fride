@@ -388,12 +388,18 @@ func (m *Manager) Attention(task string) bool { return m.Waiting(task) > 0 }
 
 // Waiting counts a task's sessions waiting for input: each one has said
 // something the user has not answered yet, which is what the UI shows as unread.
-func (m *Manager) Waiting(task string) int {
+func (m *Manager) Waiting(task string) int { return m.count(task, (*Session).Waiting) }
+
+// Working counts a task's agent sessions that are producing output right now:
+// what the rail's activity animation draws.
+func (m *Manager) Working(task string) int { return m.count(task, (*Session).Working) }
+
+func (m *Manager) count(task string, f func(*Session) bool) int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	n := 0
 	for _, s := range m.sessions {
-		if s.Task == task && s.Waiting() {
+		if s.Task == task && f(s) {
 			n++
 		}
 	}
