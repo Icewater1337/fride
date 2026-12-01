@@ -349,6 +349,8 @@ type taskView struct {
 	// Waiting is how many of its sessions wait: the rail's unread count.
 	Attention bool `json:"attention"`
 	Waiting   int  `json:"waiting,omitempty"`
+	// Working is how many of its agent sessions are mid-turn.
+	Working int `json:"working,omitempty"`
 	// Setup is each repo's setup state ("running: npm ci", "done", "failed:
 	// …"). Reported independently of Stack, because at creation time no port
 	// slot exists yet.
@@ -371,7 +373,7 @@ func (s *Server) view(t *store.Task, detail bool) *taskView {
 	n := s.terms.Waiting(t.Slug)
 	v := &taskView{Task: t, Agent: agent.Normalize(t.Agent),
 		Workspace: s.cfg.WorkspaceDir(t.Slug),
-		Attention: n > 0, Waiting: n, Stack: stack.Get(s.cfg, t.Slug),
+		Attention: n > 0, Waiting: n, Working: s.terms.Working(t.Slug), Stack: stack.Get(s.cfg, t.Slug),
 		PRs:       prBadges(s.taskPRs(t)),
 		Followups: journal.Count(s.cfg, t.Slug)[journal.KindFollowup]}
 	for _, r := range t.Repos {

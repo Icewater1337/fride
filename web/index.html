@@ -91,6 +91,12 @@
       <span id="rail-unread" class="rail-n hidden"></span>
     </div>
     <div id="switcher" class="switcher"></div>
+    <div id="scope" class="scope" aria-hidden="true"
+         title="Agent activity: a cell per task in progress. Green while its agent works, amber while it waits for you; packets are agent output arriving">
+      <canvas></canvas>
+      <div class="scope-hdr"></div>
+      <div class="scope-log"></div>
+    </div>
   </aside>
 
   <!-- ---------------------------------------------------------- setup -->
@@ -663,5 +669,6 @@
 <script src="/review.js"></script>
 <script src="/quality.js"></script>
 <script src="/panels.js"></script>
+<script src="/activity.js"></script>
 </body>
 </html>

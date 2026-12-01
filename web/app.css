@@ -374,7 +374,29 @@ input[type=checkbox], input[type=radio] { accent-color: var(--accent); width: 15
 /* Folded, the rail is a strip: the button to unfold it, and the unread total. */
 .rail.folded { width: 44px; }
 .rail.folded .rail-h { flex-direction: column; height: auto; padding: 10px 0; gap: 8px; }
-.rail.folded .rail-title, .rail.folded .switcher, .rail:not(.folded) #rail-unread { display: none; }
+.rail.folded .rail-title, .rail.folded .switcher, .rail.folded .scope, .rail:not(.folded) #rail-unread { display: none; }
+
+/* The activity scope at the rail's foot (activity.js). Dark in both themes:
+   it is a screen, not a panel. */
+.scope {
+  position: relative; flex: none; margin: 0 8px 8px; padding: 6px 8px 7px; overflow: hidden;
+  background: #04090a; border: 1px solid rgba(57, 255, 136, .2); border-radius: var(--radius-sm);
+  box-shadow: inset 0 0 24px rgba(57, 255, 136, .07);
+  font: 10px/1.4 ui-monospace, "SF Mono", Menlo, monospace; color: #39ff88;
+}
+.scope canvas { display: block; width: 100%; height: 128px; }
+.scope-hdr, .scope-log { white-space: pre; }
+.scope-hdr { color: #3fe0ff; margin: 4px 0 2px; }
+.scope-log { min-height: 42px; }
+.scope-log div { overflow: hidden; }
+.scope-log .wait { color: #ffb020; }
+.scope-log .new { animation: scope-type .5s steps(30, end) both; }
+@keyframes scope-type { from { max-width: 0 } to { max-width: 100% } }
+.scope::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: repeating-linear-gradient(transparent 0 2px, rgba(0, 0, 0, .25) 2px 3px);
+}
+@media (prefers-reduced-motion: reduce) { .scope-log .new { animation: none; } }
 
 .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--amber); flex: none; vertical-align: middle; }
 .dot.stack, .dot.good { background: var(--ok); }

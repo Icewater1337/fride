@@ -1317,6 +1317,7 @@ function attachTerm(sess, p = pin()) {
   ws.onmessage = ev => {
     const data = typeof ev.data === 'string' ? ev.data : new Uint8Array(ev.data);
     term.write(data);
+    if (sess.kind === 'agent' && window.scopePacket) scopePacket(p.node, p.slug, data.length);
   };
   ws.onclose = () => {
     if (state.terms.get(sess.id) !== entry) return; // closed by us
