@@ -338,7 +338,7 @@ func (s *Server) companionCreate(w http.ResponseWriter, r *http.Request) {
 	if source == "" {
 		source = "companion"
 	}
-	v, existing, err := s.orch.ReceiveAs(source, req.Ref, text, req.GitIdentity)
+	v, existing, err := s.orch.ReceiveAs(source, req.Ref, text, req.GitIdentity, true)
 	if err != nil {
 		writeErr(w, 400, err)
 		return

@@ -14,7 +14,7 @@ func following(o *Orchestrator, ago time.Duration) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	at := time.Now().Add(-ago)
-	o.st.Threads = []Thread{{ID: 1, Source: "chat", Text: "fix it", Status: ThreadActive,
+	o.st.Threads = []Thread{{ID: 1, Source: "chat", Text: "fix it", Follow: true, Status: ThreadActive,
 		Tasks: []string{"t1"}, Created: at, Updated: at}}
 	o.st.ThreadSeq = 1
 }

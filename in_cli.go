@@ -78,7 +78,7 @@ func cmdIn(args []string) {
 		case "reply":
 			id := inID(words, "reply <id> \"<message>\"")
 			text := inText(words[2:])
-			v, err := inCall(http.MethodPost, "/"+id+"/reply", map[string]string{"text": text})
+			v, err := inCall(http.MethodPost, "/"+id+"/reply", map[string]any{"text": text, "follow": flags.follow})
 			check(err)
 			if flags.wait {
 				v = waitForThread(id)
@@ -94,8 +94,8 @@ func cmdIn(args []string) {
 	}
 
 	text := inText(words)
-	v, err := inCall(http.MethodPost, "", map[string]string{
-		"text": text, "source": flags.source, "ref": flags.ref,
+	v, err := inCall(http.MethodPost, "", map[string]any{
+		"text": text, "source": flags.source, "ref": flags.ref, "follow": flags.follow,
 	})
 	check(err)
 	if flags.wait {
@@ -107,6 +107,7 @@ func cmdIn(args []string) {
 type inOpts struct {
 	source, ref string
 	wait, json  bool
+	follow      bool
 }
 
 // inFlags takes the flags out of args, wherever they are, and returns the rest
@@ -130,6 +131,8 @@ func inFlags(args []string) (inOpts, []string) {
 			o.ref = value()
 		case "--wait":
 			o.wait = true
+		case "--follow":
+			o.follow = true
 		case "--json":
 			o.json = true
 		default:
@@ -145,7 +148,7 @@ func inFlags(args []string) (inOpts, []string) {
 func inText(words []string) string {
 	if len(words) == 0 || (len(words) == 1 && words[0] == "-") {
 		if fi, err := os.Stdin.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 && len(words) == 0 {
-			check(fmt.Errorf(`fride in "<message>" [--from <source>] [--ref <id>] [--wait] [--json]` +
+			check(fmt.Errorf(`fride in "<message>" [--from <source>] [--ref <id>] [--follow] [--wait] [--json]` +
 				"\n       (or pipe the message in on standard input)"))
 		}
 		b, err := io.ReadAll(os.Stdin)

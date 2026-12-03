@@ -194,9 +194,11 @@ Settings, and stored readable by you alone. See [docs/GIT.md](docs/GIT.md).
 script, a chat bridge, an assistant relaying a voice note. It routes the
 message to the task it clearly continues, starts a new task for it with the
 request as the agent's first instruction, answers it, or asks back. Each
-message is a **thread** that keeps what came of it, including news of the
-task it went to, so the sender can read it later with `fride in status <id>`
-or in the UI's Inbox, and answer with `fride in reply <id> "…"`.
+message is a **thread** that keeps what came of it, so the sender can read it
+later with `fride in status <id>` or in the UI's Inbox, and answer with
+`fride in reply <id> "…"`. Sent with `--follow`, the thread also gets the news
+of the task it went to, and the orchestrator acts for that task; without it
+the message is handed over and the task is left alone.
 
 The same is `POST /api/inbox` on the local API. See [docs/INBOX.md](docs/INBOX.md).
 
@@ -280,7 +282,7 @@ fride pair-companion                      # one-time code for the companion's to
 fride orch say "start a task with backend and frontend from main on feat/PROJ-42"
 fride orch on [--ask]                     # supervise every task in progress; off: back to chat
 
-fride in "fix the empty state of the search page" --from chat [--ref <id>] [--wait]
+fride in "fix the empty state of the search page" --from chat [--ref <id>] [--follow] [--wait]
 fride in ls | in status <id> | in reply <id> "…" | in close <id>
 ```
 

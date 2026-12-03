@@ -46,6 +46,8 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) {
 				Ref    string `json:"ref"`
 				// GitIdentity is what the thread's new tasks are created as.
 				GitIdentity string `json:"gitIdentity"`
+				// Follow: report on the tasks it goes to, and act for them.
+				Follow bool `json:"follow"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				writeErr(w, 400, err)
@@ -55,7 +57,7 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, 400, err)
 				return
 			}
-			v, existing, err := s.orch.ReceiveAs(req.Source, req.Ref, req.Text, req.GitIdentity)
+			v, existing, err := s.orch.ReceiveAs(req.Source, req.Ref, req.Text, req.GitIdentity, req.Follow)
 			if err != nil {
 				writeErr(w, 400, err)
 				return
@@ -91,11 +93,18 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) {
 
 	case action == "reply" && r.Method == http.MethodPost:
 		var req struct {
-			Text string `json:"text"`
+			Text   string `json:"text"`
+			Follow bool   `json:"follow"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeErr(w, 400, err)
 			return
+		}
+		if req.Follow {
+			if err := s.orch.Follow(id); err != nil {
+				writeErr(w, 404, err)
+				return
+			}
 		}
 		v, err := s.orch.Reply(id, req.Text)
 		if err != nil {

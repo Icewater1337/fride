@@ -167,14 +167,19 @@ the stack. How the stack runs is described in config.json (see SETUP.md).
   orch off                              stop supervising, back to chat
                                         (all four talk to a running fride serve)
 
-  in "<message>" [--from <source>] [--ref <id>] [--wait] [--json]
+  in "<message>" [--from <source>] [--ref <id>] [--follow] [--wait] [--json]
                                         hand the orchestrator a message from outside;
                                         it routes it to a task, starts one, or asks back.
                                         No message (or "-") reads it from stdin. --ref:
-                                        the sender's id, so a retry is not a second message
+                                        the sender's id, so a retry is not a second message.
+                                        --follow: also report on that task from then on,
+                                        and act for it (nudges, pull request news); without
+                                        it the message is handed over and that is all
   in ls [--json]                        the inbox threads, newest first
   in status <id> [--json]               one thread: what came of the message so far
-  in reply <id> "<message>" [--wait]    answer its question, or send more for its task
+  in reply <id> "<message>" [--follow] [--wait]
+                                        answer its question, or send more for its task;
+                                        --follow: follow its tasks from now on
   in close <id>                         stop following it (its tasks are left alone)
 
   git ls                                the git identities a task can run as (docs/GIT.md)

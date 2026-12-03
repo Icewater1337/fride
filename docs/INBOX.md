@@ -18,12 +18,19 @@ The orchestrator reads it and does one of four things:
   never guesses a task: an instruction typed into the wrong agent costs more
   than a question.
 
-Each message is a **thread**. The thread keeps the answer, what was done, and
-from then on the news of the tasks it went to: when an agent finishes, stops on
-a question or gets stuck, the orchestrator reports it there. That happens in
-chat mode too, but in chat mode it only *proposes* what to do next for those
-tasks and waits for a reply. Acting on its own stays what orchestrate mode is
-for.
+Each message is a **thread**. The thread keeps the answer and what was done.
+A message that went to a task is handed over, and that is all: the instruction
+is typed into the task's agent, and nobody looks at the task for the thread
+again.
+
+Sent with `--follow`, the thread also **follows** the tasks it went to: when
+an agent finishes, stops on a question or gets stuck, the orchestrator reports
+it there, tells a hung agent to go on, and FrIDE types what is wrong with the
+task's pull request into its agent. That happens in chat mode too, but in chat
+mode the orchestrator only *proposes* what to do next for those tasks and
+waits for a reply. Following acts on a task while nobody watches it, so it is
+asked for per message and never assumed: a relay whose sender waits for the
+outcome asks for it, a script that only hands work over does not.
 
 ## Sending a message
 
@@ -32,7 +39,11 @@ fride in "fix the empty state of the search page in the frontend"
 fride in --from chat --ref msg-4711 "the search task should also cover the mobile layout"
 some-tool | fride in --from voice -          # the message on standard input
 fride in "…" --wait                          # wait for the answer and print it
+fride in "…" --follow                        # and report on its task from then on
 ```
+
+- `--follow` has the thread follow the tasks it goes to (above). Without it
+  the thread ends as `handed_over` once it went to a task.
 
 - `--from` labels where the message came from. It is shown in the thread and
   told to the orchestrator. The default is `cli`.
@@ -44,11 +55,11 @@ fride in "…" --wait                          # wait for the answer and print i
 Over HTTP, on the computer running `fride serve`:
 
 ```
-POST /api/inbox              {"text": "…", "source": "chat", "ref": "msg-4711"}
+POST /api/inbox              {"text": "…", "source": "chat", "ref": "msg-4711", "follow": true}
                              → 202 and the thread (200 if that ref was already sent)
 GET  /api/inbox              every thread, newest first
 GET  /api/inbox/<id>         one thread with its messages
-POST /api/inbox/<id>/reply   {"text": "…"}
+POST /api/inbox/<id>/reply   {"text": "…"}   ("follow": true: follow its tasks from now on)
 POST /api/inbox/<id>/close   stop following it; its tasks are left alone
 ```
 
@@ -61,18 +72,21 @@ whole transcript.
 fride in ls                  # every thread and its state
 fride in status 7            # what came of #7 so far
 fride in reply 7 "use the backend repo"
+fride in reply 7 --follow "tell me when it is pushed"   # follow its task from now on
 fride in close 7
 ```
 
 A thread is `queued` until the orchestrator reads it, then `routing` while it
-does. After that it is `active` (following one or more tasks), `needs_reply`
-(it asked something), or `answered` (nothing to follow). It is `done` once
+does. After that it is `active` (following one or more tasks), `handed_over`
+(it went to a task, and was not asked to follow it), `needs_reply` (it asked
+something), or `answered` (nothing to follow). It is `done` once
 every task it went to has been closed, `closed` when you stop following it, and
 `failed` when it could not be read after three attempts. A reply reopens any
 of these.
 
 The UI's **Inbox** shows the same threads. Writing there with no thread
-selected sends a new message with the source `ui`, the way a relay would.
+selected sends a new message with the source `ui`, the way a relay would;
+**Follow the task** beside Send is `--follow`.
 
 ## Hearing back
 
@@ -84,7 +98,8 @@ forward in `FRIDE_TEXT`, the thread's number, status, source and ref in
 `FRIDE_THREAD`, `FRIDE_STATUS`, `FRIDE_SOURCE` and `FRIDE_REF`, and all of it
 as JSON on stdin. See [inbox in CONFIG.md](CONFIG.md#inbox).
 
-In [companion mode](COMPANION.md) the same news also goes to the companion's
+Only a thread that follows its tasks has news after its first answer. In
+[companion mode](COMPANION.md) every thread follows, and the same news also goes to the companion's
 webhook, as signed JSON with an event (`started`, `update`, `question`,
 `done`, `failed`), and the companion follows and answers threads through
 `/api/companion/threads/<id>`.
