@@ -1525,7 +1525,7 @@ pre.docbody {
 .inbox-st.st-routing, .inbox-st.st-active { color: var(--accent-fg); }
 .inbox-st.st-needs_reply { color: var(--amber); font-weight: 600; }
 .inbox-st.st-failed { color: var(--red); }
-.inbox-st.st-done, .inbox-st.st-answered { color: var(--green); }
+.inbox-st.st-done, .inbox-st.st-answered, .inbox-st.st-handed_over { color: var(--green); }
 .inbox-txt {
   font-size: 13px; line-height: 1.45; margin: 3px 0 2px; overflow-wrap: anywhere;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;

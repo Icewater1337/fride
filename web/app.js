@@ -3415,7 +3415,7 @@ $('#orch-reset').addEventListener('click', async () => {
 
 const INBOX_STATUS = {
   queued: 'queued', routing: 'reading', active: 'following', needs_reply: 'needs a reply',
-  answered: 'answered', done: 'done', closed: 'closed', failed: 'failed',
+  answered: 'answered', handed_over: 'handed over', done: 'done', closed: 'closed', failed: 'failed',
 };
 
 const inbox = {
@@ -3576,8 +3576,8 @@ async function sendInbox() {
   btn.disabled = true;
   try {
     const v = inbox.selected
-      ? await api.post(`/api/inbox/${inbox.selected}/reply`, { text })
-      : await api.post('/api/inbox', { text, source: 'ui' });
+      ? await api.post(`/api/inbox/${inbox.selected}/reply`, { text, follow: $('#inbox-follow').checked })
+      : await api.post('/api/inbox', { text, source: 'ui', follow: $('#inbox-follow').checked });
     box.value = '';
     growBox(box);
     inbox.selected = v.id;

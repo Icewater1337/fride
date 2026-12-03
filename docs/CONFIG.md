@@ -595,8 +595,9 @@ task's pull requests, coloured by what they need; a task whose pull requests
 have all merged (and none is open) is shown under Done, until you drop it
 there to close it. The orchestrator's prompt carries the same facts.
 
-For a task the orchestrator supervises, or an inbox thread follows, FrIDE
-also types what is wrong into the task's agent, without a model call:
+For a task the orchestrator supervises, or an inbox thread follows (one sent
+with `--follow`, see [INBOX.md](INBOX.md)), FrIDE also types what is wrong
+into the task's agent, without a model call:
 
 - **CI failed**, once every check of the head commit has finished: each
   failed check with its link and the last 20 lines of its log (GitHub

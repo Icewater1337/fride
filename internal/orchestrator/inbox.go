@@ -30,6 +30,7 @@ const (
 	ThreadActive   = "active"      // handed to one or more tasks, which are followed
 	ThreadAsking   = "needs_reply" // the orchestrator asked something back
 	ThreadAnswered = "answered"    // dealt with in the answer; there is no task to follow
+	ThreadHanded   = "handed_over" // handed to one or more tasks, and not followed: nobody asked for that
 	ThreadDone     = "done"        // every task it went to has been closed
 	ThreadClosed   = "closed"      // the user stopped following it
 	ThreadFailed   = "failed"      // it could not be read, even after retrying
@@ -74,16 +75,21 @@ type Thread struct {
 	Error    string    `json:"error,omitempty"`
 	Created  time.Time `json:"created"`
 	Updated  time.Time `json:"updated"`
+	// Follow is whether the sender asked to hear what becomes of the tasks it
+	// went to. Without it the message is handed over and that is all: no
+	// reports, no nudges, no pull request news typed into the agent. Following
+	// acts on a task while nobody watches, so it is asked for, never assumed.
+	Follow bool `json:"follow,omitempty"`
 	// GitIdentity is the identity the sender asked for: a task created for
 	// the thread gets it, unless the orchestrator names another.
 	GitIdentity string `json:"gitIdentity,omitempty"`
 }
 
 // following is whether the thread still has tasks whose news belongs to it:
-// it went to a task, and has not finished. A reply waiting to be read, or
+// its sender asked to follow, it went to a task, and has not finished. A reply waiting to be read, or
 // being read, does not stop it following.
 func (t *Thread) following() bool {
-	return !t.terminal() && len(t.open()) > 0
+	return t.Follow && !t.terminal() && len(t.open()) > 0
 }
 
 // open are the thread's tasks that have not been closed.
@@ -99,7 +105,7 @@ func (t *Thread) open() []string {
 
 func (t *Thread) terminal() bool {
 	switch t.Status {
-	case ThreadAnswered, ThreadDone, ThreadClosed, ThreadFailed:
+	case ThreadAnswered, ThreadHanded, ThreadDone, ThreadClosed, ThreadFailed:
 		return true
 	}
 	return false
@@ -145,14 +151,16 @@ type ThreadView struct {
 // Receive queues a message from outside and returns its thread. A ref the same
 // source has sent before returns that thread instead, with existing=true: a
 // relay that retries after a timeout must not start the same work twice.
+// The thread follows the tasks it goes to.
 func (o *Orchestrator) Receive(source, ref, text string) (v ThreadView, existing bool, err error) {
-	return o.ReceiveAs(source, ref, text, "")
+	return o.ReceiveAs(source, ref, text, "", true)
 }
 
 // ReceiveAs is Receive with the git identity the work belongs to (an id,
 // "none", or "" for the IDE's own choice), for the tasks the thread starts.
-// The caller has checked that it exists.
-func (o *Orchestrator) ReceiveAs(source, ref, text, gitIdentity string) (v ThreadView, existing bool, err error) {
+// The caller has checked that it exists. follow is whether the thread follows
+// the tasks it goes to (Thread.Follow).
+func (o *Orchestrator) ReceiveAs(source, ref, text, gitIdentity string, follow bool) (v ThreadView, existing bool, err error) {
 	text = strings.TrimSpace(text)
 	if err := checkText(text); err != nil {
 		return ThreadView{}, false, err
@@ -171,7 +179,7 @@ func (o *Orchestrator) ReceiveAs(source, ref, text, gitIdentity string) (v Threa
 	o.st.ThreadSeq++
 	now := time.Now()
 	t := Thread{ID: o.st.ThreadSeq, Source: source, Ref: ref, Text: text,
-		Status: ThreadQueued, Created: now, Updated: now, GitIdentity: gitIdentity}
+		Status: ThreadQueued, Created: now, Updated: now, GitIdentity: gitIdentity, Follow: follow}
 	o.st.Threads = append(o.st.Threads, t)
 	o.st.Queue = append(o.st.Queue, inboxItem{Thread: t.ID, Text: text})
 	o.trimThreads()
@@ -206,6 +214,25 @@ func (o *Orchestrator) Reply(id int, text string) (ThreadView, error) {
 	o.mu.Unlock()
 	o.kick()
 	return v, nil
+}
+
+// Follow has a thread follow the tasks it went to from now on: its sender asks
+// for it with a reply. One that was only handed over is active again.
+func (o *Orchestrator) Follow(id int) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	t := o.thread(id)
+	if t == nil {
+		return fmt.Errorf("no inbox thread #%d", id)
+	}
+	if !t.Follow {
+		t.Follow, t.Updated = true, time.Now()
+		if t.Status == ThreadHanded {
+			t.Status = ThreadActive
+		}
+		o.save()
+	}
+	return nil
 }
 
 // CloseThread stops following a thread. What of it is still queued is
@@ -378,8 +405,12 @@ func (o *Orchestrator) settleInbox(tr turn, needsUser bool) {
 		t.Status = ThreadQueued
 	case needsUser:
 		t.Status = ThreadAsking
-	case len(t.open()) > 0:
+	case len(t.open()) > 0 && t.Follow:
 		t.Status = ThreadActive
+	case len(t.open()) > 0:
+		// What is still held for its agent is typed all the same (deliverHeld
+		// goes by the instruction, not by who follows), and said here.
+		t.Status = ThreadHanded
 	default:
 		t.Status = ThreadAnswered
 	}
@@ -459,11 +490,18 @@ func inboxLead(t Thread, it inboxItem, trail []Message, questions []string) stri
 Say in a line or two what you did with it.
 
 `)
+		if !t.Follow {
+			b.WriteString("The sender did not ask you to follow the task: hand the message over and " +
+				"leave it there. You will not be shown the task again for this thread, so do not " +
+				"say you will watch it or report back.\n\n")
+		}
 		return b.String()
 	}
 	fmt.Fprintf(&b, "A REPLY IN INBOX THREAD #%d, from %s.\n", t.ID, t.Source)
-	if open := t.open(); len(open) > 0 {
+	if open := t.open(); len(open) > 0 && t.Follow {
 		b.WriteString("The thread is following: " + strings.Join(open, ", ") + "\n")
+	} else if len(open) > 0 {
+		b.WriteString("The thread went to, and does not follow: " + strings.Join(open, ", ") + "\n")
 	}
 	b.WriteString("Its first message:\n  " + clip(t.Text, 2000) + "\n")
 	if len(trail) > 0 {
@@ -920,6 +958,8 @@ func statusLabel(s string) string {
 		return "following"
 	case ThreadAsking:
 		return "needs your reply"
+	case ThreadHanded:
+		return "handed over, not followed"
 	}
 	return s
 }

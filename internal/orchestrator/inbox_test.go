@@ -252,11 +252,47 @@ func TestFollowedTaskClosingFinishesTheThread(t *testing.T) {
 	}
 }
 
+// A message nobody asked to follow is handed to its task and left there: the
+// task is not looked at for the thread again, so nothing is reported on it and
+// nothing typed into its agent while nobody watches. Asking for it later
+// (a reply with follow) has the thread follow from then on.
+func TestAMessageIsOnlyFollowedWhenItsSenderAsks(t *testing.T) {
+	h := newFakeHost()
+	o, _ := newStubOrch(t, h, Reply{Say: "Passed it on.",
+		Actions: []Action{{Kind: ActSendToAgent, Task: "t1", Text: "also cover the empty state"}}})
+	v, _, err := o.ReceiveAs("cli", "", "t1 should also cover the empty state", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v = settled(t, o, v.ID); v.Status != ThreadHanded || len(v.Tasks) != 1 || v.Tasks[0] != "t1" {
+		t.Fatalf("the thread was not handed over to its task: %+v", v.Thread)
+	}
+	if _, sent, _ := h.counts(); sent != 1 {
+		t.Fatalf("the instruction was typed %d times, want 1: %v", sent, h.sent)
+	}
+	o.mu.Lock()
+	followed, threads := o.followed(), o.threadsFor("t1")
+	o.mu.Unlock()
+	if len(followed) != 0 || len(threads) != 0 {
+		t.Fatalf("a thread nobody asked to follow follows %v (threads %v)", followed, threads)
+	}
+
+	if err := o.Follow(v.ID); err != nil {
+		t.Fatal(err)
+	}
+	o.mu.Lock()
+	followed = o.followed()
+	o.mu.Unlock()
+	if v = threadOf(t, o, v.ID); v.Status != ThreadActive || len(followed) != 1 || followed[0] != "t1" {
+		t.Fatalf("asked to follow, it follows %v with status %s", followed, v.Status)
+	}
+}
+
 func TestChatModeOnlyProposesForFollowedTasks(t *testing.T) {
 	h := newFakeHost()
 	o := newTestOrch(t, h)
 	o.mu.Lock()
-	o.st.Threads = []Thread{{ID: 1, Source: "plaud", Status: ThreadActive, Tasks: []string{"t1"}}}
+	o.st.Threads = []Thread{{ID: 1, Source: "plaud", Follow: true, Status: ThreadActive, Tasks: []string{"t1"}}}
 	o.mu.Unlock()
 
 	// Chat mode: nobody handed t1 to the loop, so it may report, not act.
@@ -548,8 +584,8 @@ func TestRestartSettlesThreadsLeftInRouting(t *testing.T) {
 	now := time.Now()
 	writeState(t, dir, state{
 		Threads: []Thread{
-			{ID: 1, Source: "cli", Text: "fix it", Status: ThreadRouting, Tasks: []string{"t1"}, Created: now, Updated: now},
-			{ID: 2, Source: "cli", Text: "which branch?", Status: ThreadRouting, Created: now, Updated: now},
+			{ID: 1, Source: "cli", Text: "fix it", Follow: true, Status: ThreadRouting, Tasks: []string{"t1"}, Created: now, Updated: now},
+			{ID: 2, Source: "cli", Text: "which branch?", Follow: true, Status: ThreadRouting, Created: now, Updated: now},
 		},
 		ThreadSeq: 2,
 		Seq:       2,
@@ -602,8 +638,8 @@ func TestRestartLeavesThreadsStillToBeRead(t *testing.T) {
 	now := time.Now()
 	st := state{
 		Threads: []Thread{
-			{ID: 1, Source: "cli", Text: "being read", Status: ThreadRouting, Tasks: []string{"t1"}, Created: now, Updated: now},
-			{ID: 2, Source: "cli", Text: "queued", Status: ThreadQueued, Created: now, Updated: now},
+			{ID: 1, Source: "cli", Text: "being read", Follow: true, Status: ThreadRouting, Tasks: []string{"t1"}, Created: now, Updated: now},
+			{ID: 2, Source: "cli", Text: "queued", Follow: true, Status: ThreadQueued, Created: now, Updated: now},
 		},
 		ThreadSeq: 2,
 		Queue:     []inboxItem{{Thread: 2, Text: "queued"}},
@@ -623,7 +659,7 @@ func TestRestartLeavesThreadsStillToBeRead(t *testing.T) {
 	// A reply that came in during the turn: routing, with its message queued.
 	// Checked without a loop, which would read it at once.
 	b := &Orchestrator{st: state{
-		Threads: []Thread{{ID: 3, Status: ThreadRouting, Tasks: []string{"t1"}}},
+		Threads: []Thread{{ID: 3, Follow: true, Status: ThreadRouting, Tasks: []string{"t1"}}},
 		Queue:   []inboxItem{{Thread: 3, Text: "and also this", Reply: true}},
 	}}
 	if b.settleStranded() || b.st.Threads[0].Status != ThreadRouting {
@@ -784,8 +820,8 @@ func TestAReportGoesOnlyToItsTasksThreads(t *testing.T) {
 	})
 	o.mu.Lock()
 	o.st.Threads = []Thread{
-		{ID: 1, Source: "chat", Status: ThreadActive, Tasks: []string{"t1"}},
-		{ID: 2, Source: "chat", Status: ThreadActive, Tasks: []string{"t2"}},
+		{ID: 1, Source: "chat", Follow: true, Status: ThreadActive, Tasks: []string{"t1"}},
+		{ID: 2, Source: "chat", Follow: true, Status: ThreadActive, Tasks: []string{"t2"}},
 	}
 	gen := o.gen
 	o.mu.Unlock()
@@ -817,8 +853,8 @@ func TestASayNamingSeveralThreadsTasksReachesNone(t *testing.T) {
 	})
 	o.mu.Lock()
 	o.st.Threads = []Thread{
-		{ID: 1, Source: "chat", Status: ThreadActive, Tasks: []string{"t1"}},
-		{ID: 2, Source: "chat", Status: ThreadActive, Tasks: []string{"t2"}},
+		{ID: 1, Source: "chat", Follow: true, Status: ThreadActive, Tasks: []string{"t1"}},
+		{ID: 2, Source: "chat", Follow: true, Status: ThreadActive, Tasks: []string{"t2"}},
 	}
 	gen := o.gen
 	o.mu.Unlock()
@@ -848,8 +884,8 @@ func TestASayNamingOneSlugDoesNotMatchItsPrefix(t *testing.T) {
 	})
 	o.mu.Lock()
 	o.st.Threads = []Thread{
-		{ID: 1, Source: "chat", Status: ThreadActive, Tasks: []string{"login"}},
-		{ID: 2, Source: "chat", Status: ThreadActive, Tasks: []string{"login-page"}},
+		{ID: 1, Source: "chat", Follow: true, Status: ThreadActive, Tasks: []string{"login"}},
+		{ID: 2, Source: "chat", Follow: true, Status: ThreadActive, Tasks: []string{"login-page"}},
 	}
 	gen := o.gen
 	o.mu.Unlock()
@@ -872,7 +908,7 @@ func TestInboxGitIdentityReachesTheTask(t *testing.T) {
 	o, st := newStubOrch(t, h, Reply{
 		Actions: []Action{{Kind: ActCreateTask, Name: "Search filters", Repos: []NewRepo{{Name: "backend"}}}},
 	})
-	v, _, err := o.ReceiveAs("chat", "m-1", "fix the search filters", "work")
+	v, _, err := o.ReceiveAs("chat", "m-1", "fix the search filters", "work", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -896,7 +932,7 @@ func TestInboxGitIdentityReachesTheTask(t *testing.T) {
 	o2, _ := newStubOrch(t, h2, Reply{
 		Actions: []Action{{Kind: ActCreateTask, Name: "X", Repos: []NewRepo{{Name: "backend"}}, GitIdentity: "github"}},
 	})
-	v2, _, _ := o2.ReceiveAs("chat", "m-2", "do x as github", "work")
+	v2, _, _ := o2.ReceiveAs("chat", "m-2", "do x as github", "work", true)
 	settled(t, o2, v2.ID)
 	h2.mu.Lock()
 	defer h2.mu.Unlock()
