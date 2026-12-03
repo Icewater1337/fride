@@ -389,7 +389,6 @@ input[type=checkbox], input[type=radio] { accent-color: var(--accent); width: 15
 .scope-hdr { color: #3fe0ff; margin: 4px 0 2px; }
 .scope-log { min-height: 42px; }
 .scope-log div { overflow: hidden; }
-.scope-log .wait { color: #ffb020; }
 .scope-log .new { animation: scope-type .5s steps(30, end) both; }
 @keyframes scope-type { from { max-width: 0 } to { max-width: 100% } }
 .scope::after {

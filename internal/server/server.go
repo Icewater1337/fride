@@ -367,15 +367,20 @@ type taskView struct {
 	// the task is closed. Cheap enough for the list: journal.Count reads a
 	// journal only when it changed.
 	Followups int `json:"followups,omitempty"`
+	// Journal is how many entries of each kind the journal holds, from the
+	// same cached count. The rail's activity scope compares it between two
+	// polls: a count that grew is an entry written since.
+	Journal map[journal.Kind]int `json:"journal,omitempty"`
 }
 
 func (s *Server) view(t *store.Task, detail bool) *taskView {
 	n := s.terms.Waiting(t.Slug)
+	kinds := journal.Count(s.cfg, t.Slug)
 	v := &taskView{Task: t, Agent: agent.Normalize(t.Agent),
 		Workspace: s.cfg.WorkspaceDir(t.Slug),
 		Attention: n > 0, Waiting: n, Working: s.terms.Working(t.Slug), Stack: stack.Get(s.cfg, t.Slug),
 		PRs:       prBadges(s.taskPRs(t)),
-		Followups: journal.Count(s.cfg, t.Slug)[journal.KindFollowup]}
+		Followups: kinds[journal.KindFollowup], Journal: kinds}
 	for _, r := range t.Repos {
 		if st := stack.SetupState(s.cfg, t.Slug, r.Name); st != "" {
 			if v.Setup == nil {
