@@ -91,11 +91,13 @@
       <span id="rail-unread" class="rail-n hidden"></span>
     </div>
     <div id="switcher" class="switcher"></div>
-    <div id="scope" class="scope" aria-hidden="true"
-         title="Agent activity: a spout per task in progress, pouring one heap. Dim green is agent output. A clump is a ledger entry: violet decision, yellow assumption, red issue or failed CI, cyan plan, pink follow-up, white note. Orange is a session that started waiting for you">
-      <canvas></canvas>
-      <div class="scope-hdr"></div>
-      <div class="scope-log"></div>
+    <!-- The picker is the scope's only control; the picture, the header and
+         the log are decoration and stay hidden from assistive technology. -->
+    <div id="scope" class="scope">
+      <div class="scope-pick" role="group" aria-label="Style of the activity scope"></div>
+      <canvas aria-hidden="true"></canvas>
+      <div class="scope-hdr" aria-hidden="true"></div>
+      <div class="scope-log" aria-hidden="true"></div>
     </div>
   </aside>
 
