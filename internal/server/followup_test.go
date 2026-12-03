@@ -61,6 +61,10 @@ func TestFollowupsReachTheCompanionAndTheBoard(t *testing.T) {
 	counts := map[string]any{}
 	for _, tk := range tasks {
 		counts[tk["slug"].(string)] = tk["followups"]
+		// Every kind's count, which the rail's activity scope reads.
+		if kinds, _ := tk["journal"].(map[string]any); tk["slug"] == "feat-one" && (kinds["followup"] != 2.0 || kinds["decision"] != 1.0) {
+			t.Fatalf("journal counts on the board = %v", tk["journal"])
+		}
 	}
 	if counts["feat-one"] != 2.0 || counts["feat-two"] != 1.0 {
 		t.Fatalf("follow-up counts on the board = %v", counts)

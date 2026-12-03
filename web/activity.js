@@ -1,33 +1,67 @@
-// The activity scope at the foot of the task rail: a lattice of cubes in the
-// manner of a film hacker's screen, drawn from what the agents are doing.
+// The activity scope at the foot of the task rail: a heap of sand the agents
+// pour, so that what happened stays visible after it happened.
 //
-// Every task in progress holds a cell. The cell slides out and glows green
-// while one of its agents is mid-turn, blinks amber while one waits for you,
-// and sits dim otherwise. Each chunk of agent output reaching an open terminal
-// is routed through the lattice to the core as a packet; RX counts those bytes.
-// The spin speeds up with the number of working agents. Only the open task's
-// terminals are attached, so only its cell sends packets; the others show
-// their state from the task poll.
+// Every task in progress holds a spout at the top. While one of its agents is
+// mid-turn it trickles dim green grains, and each chunk of agent output
+// reaching an open terminal adds more; RX counts those bytes. Only the open
+// task's terminals are attached, so the others trickle at the base rate alone.
+// A ledger entry pours a clump in the colour of its kind, and so does a session
+// that starts waiting for you and a pull request whose CI fails. The grains
+// slide and settle: the heap is a cross-section of the work, and a red seam is
+// where it went wrong. The log below names each clump in the same colour.
+//
+// Entries are not pushed to the browser. The task poll carries each task's
+// entry counts per kind, and a count that grew is an entry.
 (() => {
   const host = document.getElementById('scope');
   if (!host) return;
   const cv = host.querySelector('canvas'), ctx = cv.getContext('2d');
   const hdr = host.querySelector('.scope-hdr'), log = host.querySelector('.scope-log');
   const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const GREEN = '#39ff88', CYAN = '#3fe0ff', AMBER = '#ffb020';
-  const N = 4, CELLS = N * N * N;
-  const at = i => [(i % N - 1.5) * .5, ((i / N | 0) % N - 1.5) * .5, ((i / N / N | 0) - 1.5) * .5];
+
+  // What a grain can be: its tag in the log and its colour. Output is the bulk
+  // of the heap and deliberately dim, so that the entries read as seams in it.
+  // The six in the middle are the ledger's kinds (internal/journal).
+  const KINDS = {
+    out:        ['',       '#27a866'],
+    plan:       ['PLAN',   '#3fe0ff'],
+    decision:   ['DECIDE', '#b48cff'],
+    assumption: ['ASSUME', '#ffe14d'],
+    issue:      ['ISSUE',  '#ff4d5e'],
+    followup:   ['FOLLOW', '#ff7ad9'],
+    note:       ['NOTE',   '#dfe9e6'],
+    wait:       ['AWAIT',  '#ff9020'],
+  };
+  const NAMES = Object.keys(KINDS), LEDGER = NAMES.slice(1, 7);
+  const MODE = { work: '#39ff88', wait: KINDS.wait[1], idle: '#2c6a78' };
+  // A cell holds kind and shade, (kind + 1) << 2 | shade, and 0 when empty.
+  // Four shades of each colour, picked per grain: flat colour reads as paint,
+  // not as sand.
+  const tone = (hex, f) => '#' + [1, 3, 5].map(i => {
+    const v = parseInt(hex.slice(i, i + 2), 16);
+    return Math.round(f <= 1 ? v * f : v + (255 - v) * (f - 1)).toString(16).padStart(2, '0');
+  }).join('');
+  const PAINT = [];
+  NAMES.forEach((k, n) => [.7, .85, 1, 1.2].forEach((f, s) => { PAINT[(n + 1) << 2 | s] = tone(KINDS[k][1], f); }));
+
+  const CELL = 2, TOP = 5, CLUMP = 16;
   const keyOf = (node, slug) => (isLocal(node) ? '' : node) + '/' + slug;
-  const hash = s => [...s].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
 
-  const cells = new Map(); // task key → { i, t, mode }, a cell kept while its task lives
-  let seen, synced = false, packets = [], rx = 0, angle = .6, last = 0, hdrAt = 0, W = 0, H = 0;
+  const spouts = new Map(); // task key → { t, mode, x, owed, counts, failed }, kept while its task lives
+  let seen, synced = false, queue = [], grid, GW = 0, GH = 0, flip = 0;
+  let rx = 0, now = 0, last = 0, hdrAt = 0, W = 0, H = 0;
 
-  function event(tag, text, cls) {
-    const line = el('div', 'new' + (cls ? ' ' + cls : ''),
-      `${new Date().toTimeString().slice(0, 5)} ${tag.padEnd(6)} ${text}`);
+  function event(tag, text, color) {
+    const line = el('div', 'new', `${new Date().toTimeString().slice(0, 5)} ${tag.padEnd(6)} ${text}`);
+    if (color) line.style.color = color;
     log.appendChild(line);
     while (log.children.length > 3) log.firstChild.remove();
+  }
+
+  // A clump for the task's spout, `delay` seconds from now. The queue is
+  // bounded because nothing drains it while the rail is folded.
+  function pour(key, kind, delay = 0) {
+    if (queue.length < 300) queue.push({ key, id: NAMES.indexOf(kind) + 1, at: now + delay });
   }
 
   function sync() {
@@ -36,26 +70,32 @@
     for (const t of seen || []) {
       if (!t.hidden && (t.status === 'in_progress' || t.working || t.waiting)) live.set(keyOf(t.node, t.slug), t);
     }
-    for (const [k, c] of cells) if (!live.has(k)) { cells.delete(k); event('DROP', c.t.name); }
-    const used = new Set([...cells.values()].map(c => c.i));
+    for (const [k, s] of spouts) if (!live.has(k)) { spouts.delete(k); event('DROP', s.t.name); }
+    let n = 0;
     for (const [k, t] of live) {
       const mode = t.working ? 'work' : t.waiting ? 'wait' : 'idle';
-      let c = cells.get(k);
-      if (!c) {
-        let i = hash(k) % CELLS;
-        for (let n = 0; used.has(i) && n < CELLS; n++) i = (i + 1) % CELLS;
-        if (used.has(i)) continue; // ponytail: 64 cells; tasks past that are not drawn
-        used.add(i);
-        c = { i, mode: synced ? 'idle' : mode };
-        cells.set(k, c);
+      const counts = t.journal || {}, failed = (t.prs || []).filter(p => p.ci === 'failed').length;
+      let s = spouts.get(k);
+      if (!s) {
+        s = { mode: synced ? 'idle' : mode, owed: 0, counts, failed };
+        spouts.set(k, s);
         if (synced) event('LINK', t.name);
+        // On load the heap starts from what the ledgers already hold, a few
+        // clumps per kind: the order is lost, the proportions are not.
+        else for (const kind of LEDGER) for (let i = Math.min(counts[kind] || 0, 5); i > 0; i--) pour(k, kind, Math.random() * 6);
       }
-      c.t = t;
-      if (mode !== c.mode) {
+      s.t = t;
+      s.x = (n++ + .5) / live.size;
+      for (const kind of LEDGER) {
+        for (let i = (counts[kind] || 0) - (s.counts[kind] || 0); i > 0; i--) { pour(k, kind); event(KINDS[kind][0], t.name, KINDS[kind][1]); }
+      }
+      if (failed > s.failed) { pour(k, 'issue'); event('CIFAIL', t.name, KINDS.issue[1]); }
+      s.counts = counts; s.failed = failed;
+      if (mode !== s.mode) {
         if (mode === 'work') event('ENGAGE', t.name);
-        else if (mode === 'wait') event('AWAIT', t.name, 'wait');
+        else if (mode === 'wait') { pour(k, 'wait'); event('AWAIT', t.name, KINDS.wait[1]); }
         else event('IDLE', t.name);
-        c.mode = mode;
+        s.mode = mode;
       }
     }
     if (!synced) event('ONLINE', `${live.size} task${live.size === 1 ? '' : 's'} linked`);
@@ -65,97 +105,102 @@
   // Called by each agent terminal's socket with the size of what it received.
   window.scopePacket = (node, slug, n) => {
     rx += n;
-    const key = keyOf(node, slug);
-    if (still || packets.length > 60 || !cells.has(key)) return;
-    packets.push({ key, t0: performance.now() / 1000, dur: .7 + Math.random() * .5 });
+    const s = spouts.get(keyOf(node, slug));
+    if (s) s.owed = Math.min(30, s.owed + n / 256);
   };
 
-  // A packet's way to the core: along the lattice's axes, x then y then z.
-  function route(p, f) {
-    let d = f * (Math.abs(p[0]) + Math.abs(p[1]) + Math.abs(p[2]));
-    const q = p.slice();
-    for (let a = 0; a < 3; a++) { const m = Math.min(d, Math.abs(q[a])); q[a] -= Math.sign(q[a]) * m; d -= m; }
-    return q;
+  // n grains under a spout, scattered `spread` cells to each side.
+  function drop(s, id, n, spread) {
+    const x0 = Math.max(spread, Math.min(GW - 1 - spread, s.x * GW | 0));
+    for (; n > 0; n--) {
+      const i = (Math.random() * 5 | 0) * GW + x0 + (Math.random() * (2 * spread + 1) | 0) - spread;
+      if (!grid[i]) grid[i] = id << 2 | Math.random() * 4;
+    }
   }
 
-  function draw(t, working) {
-    const dpr = devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
-    if (w !== W || h !== H) { W = w; H = h; cv.width = w * dpr; cv.height = h * dpr; }
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.globalAlpha = 1; ctx.shadowBlur = 0; ctx.lineWidth = 1;
-    // Not cleared, only darkened: what moved leaves a phosphor trail.
-    ctx.fillStyle = still ? '#04090a' : 'rgba(4, 9, 10, .45)';
+  function feed(dt) {
+    for (const s of spouts.values()) {
+      s.owed = Math.min(30, s.owed + dt * 5 * (s.t.working || 0));
+      const n = Math.min(2, s.owed | 0);
+      s.owed -= n;
+      drop(s, 1, n, 1);
+    }
+    queue = queue.filter(d => {
+      if (d.at > now) return true;
+      const s = spouts.get(d.key);
+      if (s) drop(s, d.id, CLUMP, 4);
+      return false;
+    });
+  }
+
+  // One step of falling sand: a grain drops if the cell below is free, else
+  // slides diagonally. The sweep alternates direction so the heap does not lean.
+  function settle() {
+    flip ^= 1;
+    for (let y = GH - 2; y >= 0; y--) for (let n = 0; n < GW; n++) {
+      const x = flip ? n : GW - 1 - n, i = y * GW + x, v = grid[i];
+      if (!v) continue;
+      const b = i + GW;
+      if (!grid[b]) { grid[b] = v; grid[i] = 0; continue; }
+      const d = Math.random() < .5 ? -1 : 1;
+      for (const s of [d, -d]) if (x + s >= 0 && x + s < GW && !grid[b + s] && !grid[i + s]) { grid[b + s] = v; grid[i] = 0; break; }
+    }
+    // A heap that reaches the upper third drains from the bottom, oldest first.
+    let high = 0;
+    const row = (GH * .32 | 0) * GW;
+    for (let x = 0; x < GW; x++) if (grid[row + x]) high++;
+    if (high > GW * .12) { grid.copyWithin(GW, 0, GW * (GH - 1)); grid.fill(0, 0, GW); }
+  }
+
+  function draw(t) {
+    ctx.fillStyle = '#04090a';
     ctx.fillRect(0, 0, W, H);
-
-    const tilt = .45 + .12 * Math.sin(t * .4);
-    const ca = Math.cos(angle), sa = Math.sin(angle), ct = Math.cos(tilt), st = Math.sin(tilt);
-    const F = H * 1.05, D = 3.4;
-    const P = ([x, y, z]) => {
-      const X = x * ca - z * sa, Z0 = x * sa + z * ca;
-      const Y = y * ct - Z0 * st, Z = y * st + Z0 * ct, s = F / (Z + D);
-      return [W / 2 + X * s, H / 2 + Y * s];
-    };
-    const cube = (c, r) => {
-      const p = [];
-      for (let b = 0; b < 8; b++) p.push(P([c[0] + (b & 1 ? r : -r), c[1] + (b & 2 ? r : -r), c[2] + (b & 4 ? r : -r)]));
-      for (let a = 0; a < 8; a++) for (const bit of [1, 2, 4]) if (!(a & bit)) { ctx.moveTo(...p[a]); ctx.lineTo(...p[a | bit]); }
-    };
-
-    ctx.beginPath(); cube([0, 0, 0], .98); ctx.strokeStyle = 'rgba(63, 224, 255, .28)'; ctx.stroke();
-    ctx.beginPath(); for (let i = 0; i < CELLS; i++) cube(at(i), .14); ctx.strokeStyle = 'rgba(63, 224, 255, .07)'; ctx.stroke();
-
-    ctx.globalCompositeOperation = 'lighter';
+    let paint = 0;
+    for (let i = 0; i < grid.length; i++) {
+      const v = grid[i];
+      if (!v) continue;
+      if (v !== paint) { ctx.fillStyle = PAINT[v]; paint = v; }
+      ctx.fillRect((i % GW) * CELL, TOP + (i / GW | 0) * CELL, CELL, CELL);
+    }
     ctx.font = '9px ui-monospace, "SF Mono", Menlo, monospace';
-    const pos = new Map();
-    for (const [k, c] of cells) {
-      const base = at(c.i), len = Math.hypot(...base);
-      const out = c.mode === 'work' ? .28 * (still ? 1 : .55 + .45 * Math.sin(t * 2.4 + c.i))
-        : c.mode === 'wait' ? .14 : 0;
-      const p3 = base.map(v => v + v / len * out);
-      pos.set(k, p3);
-      const color = { work: GREEN, wait: AMBER, idle: CYAN }[c.mode];
-      ctx.globalAlpha = c.mode === 'idle' ? .4 : c.mode === 'wait' && !still && Math.sin(t * 6) < 0 ? .35 : 1;
-      ctx.strokeStyle = ctx.fillStyle = ctx.shadowColor = color;
-      ctx.shadowBlur = c.mode === 'idle' ? 0 : 8;
-      ctx.beginPath(); cube(p3, .16); ctx.stroke();
-      if (c.mode !== 'idle') {
-        const [x, y] = P(p3);
-        ctx.shadowBlur = 0;
-        ctx.fillText(c.t.name.slice(0, 16), x + 9, y - 7);
-      }
+    for (const s of spouts.values()) {
+      const x = s.x * W;
+      ctx.globalAlpha = s.mode === 'wait' && !still && Math.sin(t * 6) < 0 ? .3 : 1;
+      ctx.fillStyle = MODE[s.mode];
+      ctx.fillRect(x - 7, 1, 14, 2);
+      if (s.mode === 'idle') continue;
+      ctx.textAlign = x < W * .25 ? 'left' : x > W * .75 ? 'right' : 'center';
+      ctx.fillText(s.t.name.slice(0, 16), ctx.textAlign === 'left' ? x - 7 : ctx.textAlign === 'right' ? x + 7 : x, 13);
     }
-
     ctx.globalAlpha = 1;
-    packets = packets.filter(k => t - k.t0 < k.dur && pos.has(k.key));
-    ctx.strokeStyle = '#c8ffe0'; ctx.shadowColor = GREEN; ctx.shadowBlur = 6; ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    for (const k of packets) {
-      const from = pos.get(k.key), f = (t - k.t0) / k.dur;
-      ctx.moveTo(...P(route(from, Math.max(0, f - .12)))); ctx.lineTo(...P(route(from, f)));
-    }
-    ctx.stroke();
-
-    const [x, y] = P([0, 0, 0]);
-    ctx.fillStyle = ctx.shadowColor = working ? GREEN : CYAN; ctx.shadowBlur = 12;
-    ctx.beginPath(); ctx.arc(x, y, 2 + Math.min(working, 5) * 1.3 + (still ? 0 : .8 * Math.sin(t * 5)), 0, 7); ctx.fill();
   }
 
-  function frame(now) {
+  function frame(ms) {
     requestAnimationFrame(frame);
+    now = ms / 1000;
     if (state.tasks !== seen) sync();
     // Folded rail, another view's overlay: nothing to draw. Reduced motion: a still, twice a second.
-    if (!host.offsetParent || (still && now - last < 500)) return;
-    const dt = Math.min(.05, (now - last) / 1000);
-    last = now;
-    let working = 0, waiting = 0;
-    for (const c of cells.values()) { working += c.t.working || 0; waiting += c.t.waiting || 0; }
-    if (!still) angle += dt * (.12 + .3 * Math.min(working, 5));
-    if (now - hdrAt > 200) {
-      hdrAt = now;
+    if (!host.offsetParent || (still && ms - last < 500)) return;
+    const dt = Math.min(.05, (ms - last) / 1000);
+    last = ms;
+    if (ms - hdrAt > 200) {
+      hdrAt = ms;
+      let working = 0, waiting = 0;
+      for (const s of spouts.values()) { working += s.t.working || 0; waiting += s.t.waiting || 0; }
       hdr.textContent = `AGENTS ${working}  WAIT ${waiting}  RX 0x${rx.toString(16).toUpperCase().padStart(8, '0')}`;
     }
-    draw(now / 1000, working);
+    const dpr = devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
+    if (w !== W || h !== H) {
+      W = w; H = h; cv.width = w * dpr; cv.height = h * dpr;
+      // ponytail: a resized rail starts an empty heap; rescale the grid if the rail ever becomes draggable
+      GW = w / CELL | 0; GH = (h - TOP) / CELL | 0; grid = new Uint8Array(GW * GH);
+    }
+    if (!grid.length) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    feed(dt);
+    // Reduced motion shows no falling: each still has the grains already settled.
+    for (let n = still ? GH : 1; n > 0; n--) settle();
+    draw(now);
   }
   requestAnimationFrame(frame);
 })();

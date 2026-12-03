@@ -332,8 +332,9 @@ const waitingFor = n => `${n} session${n === 1 ? '' : 's'} waiting for your answ
 
 function renderSwitcher() {
   const host = $('#switcher');
-  // Done tasks are finished work — keeping them here would defeat the purpose
-  const live = state.tasks.filter(t => t.status !== 'done' && !t.hidden);
+  // Only what is being worked on: open tasks wait on the board, done ones are
+  // finished, and a long rail of either buries the few that matter.
+  const live = state.tasks.filter(t => t.status === 'in_progress' && !t.hidden);
   const key = JSON.stringify([state.current, state.currentNode, live.map(t =>
     [t.slug, t.node, t.name, t.status, unread(t), !!(t.stack && t.stack.up)])]);
   if (key === state.switcherKey) return;
@@ -344,7 +345,7 @@ function renderSwitcher() {
   sum.textContent = total;
   sum.title = waitingFor(total);
   sum.classList.toggle('hidden', !total);
-  if (!live.length) { host.appendChild(el('span', 'empty', 'no open tasks')); return; }
+  if (!live.length) { host.appendChild(el('span', 'empty', 'nothing in progress')); return; }
   for (const t of live) {
     const here = t.slug === state.current && (isLocal(t.node) ? isLocal(state.currentNode) : t.node === state.currentNode);
     const up = !!(t.stack && t.stack.up);
