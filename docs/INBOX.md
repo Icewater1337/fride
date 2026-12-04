@@ -102,7 +102,12 @@ Only a thread that follows its tasks has news after its first answer. In
 [companion mode](COMPANION.md) every thread follows, and the same news also goes to the companion's
 webhook, as signed JSON with an event (`started`, `update`, `question`,
 `done`, `failed`), and the companion follows and answers threads through
-`/api/companion/threads/<id>`.
+`/api/companion/threads/<id>`, and a companion reply never hands a thread over.
+
+A thread stored by a build from before following was asked for has no `follow`
+setting: on load, an `active` one or one from the companion keeps following (as
+every thread did then); any other is handed over unless you reply with
+`--follow`. An explicit `follow: false` is never changed.
 
 A relay that took the message in from a chat can use the thread number to post
 the summary back into that chat, and to send the answer to a question there

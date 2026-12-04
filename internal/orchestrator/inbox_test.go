@@ -1001,3 +1001,33 @@ func TestQuestionForTheThreadBeingReadWaitsForItsReply(t *testing.T) {
 		t.Fatalf("the question went out as a plain update: %+v", n)
 	}
 }
+
+// A state file written before 3e58248 has no "follow" key: its active and
+// companion threads were following then and still are; an explicit false stays.
+func TestLoadKeepsPreUpgradeThreadsFollowing(t *testing.T) {
+	o := newTestOrch(t, newFakeHost())
+	state := `{"threadSeq":4,"threads":[
+	 {"id":1,"source":"cli","text":"a","status":"active","tasks":["t1"]},
+	 {"id":2,"source":"companion","text":"b","status":"active","tasks":["t2"]},
+	 {"id":3,"source":"cli","text":"c","status":"handed_over","tasks":["t3"]},
+	 {"id":4,"source":"cli","text":"d","status":"active","tasks":["t4"],"follow":false}]}`
+	if err := os.WriteFile(o.path, []byte(state), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	o.load()
+	for i, want := range []bool{true, true, false, false} {
+		if got := o.st.Threads[i].Follow; got != want {
+			t.Errorf("thread %d follow = %v, want %v", i+1, got, want)
+		}
+	}
+	o.mu.Lock()
+	o.finish("t1", errors.New("task t1 is closed"))
+	o.finish("t2", errors.New("task t2 is closed"))
+	o.mu.Unlock()
+	if s := o.st.Threads[0].Status; s != ThreadDone {
+		t.Errorf("old active thread = %s after its task closed, want done", s)
+	}
+	if s := o.st.Threads[1].Status; s != ThreadDone {
+		t.Errorf("old companion thread = %s after its task closed, want done", s)
+	}
+}
