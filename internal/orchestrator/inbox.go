@@ -79,7 +79,7 @@ type Thread struct {
 	// went to. Without it the message is handed over and that is all: no
 	// reports, no nudges, no pull request news typed into the agent. Following
 	// acts on a task while nobody watches, so it is asked for, never assumed.
-	Follow bool `json:"follow,omitempty"`
+	Follow bool `json:"follow"` // always written: load() tells "absent" (old build) from false
 	// GitIdentity is the identity the sender asked for: a task created for
 	// the thread gets it, unless the orchestrator names another.
 	GitIdentity string `json:"gitIdentity,omitempty"`

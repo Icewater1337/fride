@@ -463,7 +463,12 @@ func (s *Server) companionReply(w http.ResponseWriter, r *http.Request, raw stri
 		writeErr(w, 400, err)
 		return
 	}
-	v, err := s.orch.Reply(id, req.Text)
+	// A companion thread always follows; a reply must not hand it over.
+	err = s.orch.Follow(id)
+	var v orchestrator.ThreadView
+	if err == nil {
+		v, err = s.orch.Reply(id, req.Text)
+	}
 	if err != nil {
 		code := 400
 		if strings.HasPrefix(err.Error(), "no inbox thread") {

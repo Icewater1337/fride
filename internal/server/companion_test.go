@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -159,6 +160,14 @@ func TestCompanionAPI(t *testing.T) {
 	}
 	if code, out := call("POST", "/api/companion/threads/1/reply", `{"text":"the no-results one"}`); code != 202 || out["thread_id"].(float64) != 1 {
 		t.Fatalf("reply = %d %v", code, out)
+	}
+	// A thread an older build stored without following still follows after a reply.
+	old, _, _ := s.orch.ReceiveAs("companion", "old", "an old thread", "", false)
+	if code, _ := call("POST", fmt.Sprintf("/api/companion/threads/%d/reply", old.ID), `{"text":"go on"}`); code != 202 {
+		t.Fatalf("reply to an old thread = %d", code)
+	}
+	if th, _ := s.orch.ThreadDetail(old.ID); !th.Follow || th.Status == orchestrator.ThreadHanded {
+		t.Fatalf("a companion reply left the thread following=%v status=%s", th.Follow, th.Status)
 	}
 
 	// A task to close, export and import.

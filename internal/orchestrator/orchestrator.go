@@ -283,6 +283,22 @@ func (o *Orchestrator) load() {
 	if s.Cursors == nil {
 		s.Cursors = map[string]string{}
 	}
+	// A thread stored before 3e58248 has no "follow" key (a new build always
+	// writes it, false included). Every thread followed then, so an active one
+	// or one from the companion API keeps following.
+	var raw struct {
+		Threads []struct {
+			Follow *bool `json:"follow"`
+		} `json:"threads"`
+	}
+	if json.Unmarshal(b, &raw) == nil && len(raw.Threads) == len(s.Threads) {
+		for i := range s.Threads {
+			t := &s.Threads[i]
+			if raw.Threads[i].Follow == nil && (t.Source == "companion" || t.Status == ThreadActive) {
+				t.Follow = true
+			}
+		}
+	}
 	o.st = s
 }
 
