@@ -63,11 +63,12 @@ func (s *Session) Waiting() bool {
 	return s.Attention && !s.closed
 }
 
-// Working is whether this is an agent session in the middle of a turn.
+// Working is whether this is an agent session in the middle of a turn. A
+// session that only echoes what the user types is busy, but not working.
 func (s *Session) Working() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.Kind == KindAgent && s.Busy && !s.closed
+	return s.Kind == KindAgent && s.Busy && s.turn && !s.closed
 }
 
 // IdleFor is how long the session's output has been quiet. Zero while it is

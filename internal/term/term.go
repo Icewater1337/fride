@@ -6,6 +6,7 @@
 package term
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -70,6 +71,9 @@ type Session struct {
 	closed     bool
 	exitMsg    string
 	lastOutput time.Time
+	// turn tells an agent's turn from the echo of the user's typing; see echoWindow.
+	turn       bool
+	lastInput  time.Time
 	rows, cols uint16
 	bel        belScan
 }
@@ -120,6 +124,15 @@ func (s *Session) SetDangerous(on bool) {
 // reliably means it has finished the turn and is sitting at the prompt.
 const idleAfter = 3 * time.Second
 
+// echoWindow is how long after a keystroke output is taken for its echo.
+//
+// An agent TUI repaints its input box on every key, so typing a message makes
+// as much output as a short answer does. Busy cannot tell the two apart, and
+// must not: typing has to restart the idle clock. A turn is therefore
+// something narrower: it starts with input that submits (it holds an Enter)
+// or with output no keystroke explains, and ends when the session falls idle.
+const echoWindow = time.Second
+
 // exitDrain bounds how long output queued at process exit may still be read.
 const exitDrain = 300 * time.Millisecond
 
@@ -137,6 +150,11 @@ func (s *Session) Write(p []byte) error {
 	s.Attention = false
 	s.Busy = true
 	s.lastOutput = time.Now()
+	s.lastInput = s.lastOutput
+	// ponytail: a pasted line break counts as a submit; parse bracketed paste if that misleads
+	if bytes.ContainsAny(p, "\r\n") {
+		s.turn = true
+	}
 	f, closed := s.ptmx, s.closed
 	s.mu.Unlock()
 	if closed || f == nil {
@@ -246,6 +264,9 @@ func (s *Session) publish(p []byte) {
 	s.lastOutput = time.Now()
 	if !s.Busy {
 		s.Busy = true
+	}
+	if s.lastOutput.Sub(s.lastInput) > echoWindow {
+		s.turn = true
 	}
 	// A BEL is Claude Code's terminal-bell notification. It only arrives when
 	// the user has that channel enabled, so it is a bonus signal, not the
@@ -376,6 +397,7 @@ func (m *Manager) watchIdle() {
 			if s.Kind == KindAgent && s.Busy && !s.closed &&
 				!s.lastOutput.IsZero() && now.Sub(s.lastOutput) > idleAfter {
 				s.Busy = false
+				s.turn = false
 				s.Attention = true
 			}
 			s.mu.Unlock()
