@@ -94,7 +94,7 @@
       const counts = t.journal || {}, failed = (t.prs || []).filter(p => p.ci === 'failed').length;
       let s = tasks.get(k);
       if (!s) {
-        s = { mode: synced ? 'idle' : mode, owed: 0, counts, failed };
+        s = { mode: synced ? 'idle' : mode, worked: mode === 'work', owed: 0, counts, failed };
         tasks.set(k, s);
         if (synced) event('LINK', t.name); else seed(k, counts);
       }
@@ -107,9 +107,11 @@
       if (failed > s.failed) { pour(k, 'issue'); event('CIFAIL', t.name, color('issue')); }
       s.counts = counts; s.failed = failed;
       if (mode !== s.mode) {
-        if (mode === 'work') event('ENGAGE', t.name);
-        else if (mode === 'wait') { pour(k, 'wait'); event('AWAIT', t.name, color('wait')); }
-        else event('IDLE', t.name);
+        // Typing takes a session out of waiting and a pause puts it back, with
+        // no turn in between: only a wait that follows work is an entry.
+        if (mode === 'work') { s.worked = true; event('ENGAGE', t.name); }
+        else if (mode === 'wait' && s.worked) { s.worked = false; pour(k, 'wait'); event('AWAIT', t.name, color('wait')); }
+        else if (s.mode === 'work') event('IDLE', t.name);
         s.mode = mode;
       }
     }
@@ -121,7 +123,9 @@
   window.scopePacket = (node, slug, n) => {
     rx += n;
     const s = tasks.get(keyOf(node, slug));
-    if (s) s.owed = Math.min(30, s.owed + n / 256);
+    // Only a working agent's bytes are output: the rest is the echo of your
+    // typing, or the scrollback replayed into a terminal that just opened.
+    if (s && s.t.working) s.owed = Math.min(30, s.owed + n / 256);
   };
 
   // Hands the style what is due: at most two units of output per task and
@@ -387,12 +391,17 @@
           const d = dirOf(s), base = d.map(v => v * CELL_AT), tint = MODE[s.mode];
           ctx.globalAlpha = blink(s, t) ? .3 : 1; ctx.strokeStyle = tint; glow(tint, s.mode === 'idle' ? 0 : 8);
           ctx.beginPath(); cube(base, .11); ctx.stroke();
+          // Painted over, not added: a spine cube is a dozen edges in a few
+          // pixels, and added up over the trail they burn out to white, which
+          // loses the one thing the cube says, its kind.
+          ctx.globalCompositeOperation = 'source-over';
           (s.spine || []).forEach((k, j) => {
             ctx.globalAlpha = k.kind === 'issue' && !still ? .5 + .5 * Math.sin(t * 9 + j) : 1;
             fresh = fresh || t - k.t < .8;
-            ctx.strokeStyle = color(k.kind); glow(color(k.kind), t - k.t < .8 ? 12 : 5);
+            ctx.strokeStyle = color(k.kind); glow(color(k.kind), t - k.t < .8 ? 10 : 2);
             ctx.beginPath(); cube(d.map(v => v * (SPINE_AT + j * SPINE_STEP)), .05 * Math.min(1, (t - k.t) * 3)); ctx.stroke();
           });
+          ctx.globalCompositeOperation = 'lighter';
           ctx.globalAlpha = 1;
           const [x, y] = P(base);
           nameAt(s, x, y - 9);
