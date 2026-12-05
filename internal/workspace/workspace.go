@@ -481,7 +481,7 @@ Two things make such an entry worth having, so put both in:
 
 Use ` + "`--source user`" + ` only for what the user actually decided. Your own
 choices stay unmarked, so that a reader can tell which calls were theirs.
-` + prSection + ideaSection(cfg)
+` + prSection + ciSection(cfg) + ideaSection(cfg)
 	return os.WriteFile(filepath.Join(cfg.WorkspaceDir(slug), agent.GuideFile(agent.Normalize(agentKind))), []byte(body), 0o644)
 }
 
@@ -533,6 +533,37 @@ aimed at another branch), run ` + "`fride task base <task> <repo> <ref>`" + ` to
 compares the change with it, and what landed on the old base since would
 otherwise count as this change.
 `
+
+// ciSection overrides the pull request rules for repositories configured with
+// proof "ci" (and agentMerge): there CI, not `fride pr`'s local run, is the
+// proof. It belongs to the pull request section, so EnsureGuide keeps it
+// together with it.
+func ciSection(cfg *config.Config) string {
+	if cfg.Settings == nil {
+		return ""
+	}
+	names := make([]string, 0, len(cfg.Settings.Repos))
+	for n, r := range cfg.Settings.Repos {
+		if r != nil && r.CIProof() {
+			names = append(names, n)
+		}
+	}
+	slices.Sort(names)
+	var b strings.Builder
+	for _, n := range names {
+		r := cfg.Settings.Repo(n)
+		fmt.Fprintf(&b, "\n**%s: CI is the proof.** `fride pr` skips the local build and tests and opens a draft pull request. "+
+			"Then watch CI (`gh pr checks --watch`, `gh run watch`) and fix failures until it is green, "+
+			"committing and pushing each fix. Never push to the base branch.", n)
+		if r.AgentMerge {
+			b.WriteString(" Once CI is green, mark it ready and merge it: `gh pr ready`, `gh pr merge --merge --delete-branch`.")
+		} else {
+			b.WriteString(" Leave ready and merge to the owner.")
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
+}
 
 const commitHeading = "## Commit and push as you go"
 
@@ -600,7 +631,7 @@ func EnsureGuide(cfg *config.Config, slug, agentKind string) error {
 		if j := strings.Index(s[i:], "\n## "); j >= 0 {
 			end = i + j // the next section keeps its blank line
 		}
-		s = s[:i] + strings.TrimPrefix(prSection, "\n") + s[end:]
+		s = s[:i] + strings.TrimPrefix(prSection+ciSection(cfg), "\n") + s[end:]
 	}
 	if !strings.Contains(s, stackHeading) {
 		s += "\n" + stackSection(cfg, slug)
@@ -609,7 +640,7 @@ func EnsureGuide(cfg *config.Config, slug, agentKind string) error {
 		s += commitSection
 	}
 	if !strings.Contains(s, prHeading) {
-		s += prSection
+		s += prSection + ciSection(cfg)
 	}
 	if s == string(b) {
 		return nil

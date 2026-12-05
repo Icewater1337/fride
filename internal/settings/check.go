@@ -94,6 +94,9 @@ func (s *Settings) Check() []Problem {
 				add(true, fmt.Sprintf("repos.%s.checks[%d]", name, i), "paths is empty: the check would never run")
 			}
 		}
+		if r.Proof != "" && r.Proof != "local" && r.Proof != "ci" {
+			add(true, "repos."+name+".proof", `must be "local" or "ci"`)
+		}
 		out = append(out, r.Review.Problems("repos."+name+".review")...)
 	}
 

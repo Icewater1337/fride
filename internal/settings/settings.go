@@ -130,7 +130,17 @@ type Repo struct {
 	// tier rules come before the repo's own .fride/review.json and FrIDE's
 	// defaults (docs/REVIEW.md).
 	Review *RepoReview `json:"review,omitempty"`
+	// Proof says what proves a change before its pull request: "local" (the
+	// default, empty too) runs Build and Test in the worktree, "ci" leaves it
+	// to the forge's CI, so `fride pr` opens the pull request without a local run.
+	Proof string `json:"proof,omitempty"`
+	// AgentMerge lets the task's agent mark the pull request ready and merge
+	// it once CI is green. Default false: merging is the owner's.
+	AgentMerge bool `json:"agentMerge,omitempty"`
 }
+
+// CIProof reports whether CI, not a local run, is this repo's proof.
+func (r *Repo) CIProof() bool { return r.Proof == "ci" }
 
 // Step is one setup command.
 type Step struct {
