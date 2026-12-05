@@ -10,11 +10,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"strconv"
+	"strings"
 
 	"github.com/Icewater1337/fride/internal/forge"
 	"github.com/Icewater1337/fride/internal/settings"
 )
+
+// ErrNeedsOwner is wrapped by the refusal to merge on an agent's own say-so:
+// the policy sends the change to the owner. Its text lists why.
+var ErrNeedsOwner = errors.New("needs the owner")
 
 // ErrNotReady is wrapped by every refusal to merge an agent's pull request.
 var ErrNotReady = errors.New("not ready to merge")
@@ -27,6 +33,10 @@ type Options struct {
 	Auto bool
 	// Method is merge (default), squash or rebase.
 	Method string
+	// Rand is the spot-check's random source, [0,1). Nil: derived from the
+	// head commit, so asking again about the same commit gets the same draw
+	// and a retry cannot slip past it.
+	Rand func() float64
 	// DeleteBranch removes the source branch after the merge.
 	DeleteBranch bool
 	// Sha is the commit the caller saw pass; "" means the head now.
@@ -78,6 +88,17 @@ func Merge(ctx context.Context, c forge.Client, t forge.Target, o Options) (Outc
 	if pr.CI != forge.CIPassed {
 		if err := stop(fmt.Sprintf("CI of %s is %q, not passed", pr.Name(), pr.CI)); err != nil {
 			return out, err
+		}
+	}
+	if o.Auto {
+		c2, err := readChange(ctx, c, t, pr, sha)
+		d := Decide(o.MergeSafetyFor, c2, o.rand(sha))
+		if err != nil {
+			// What cannot be read cannot be cleared.
+			d.Auto, d.Reasons = false, append(d.Reasons, "the change could not be read: "+err.Error())
+		}
+		if !d.Auto {
+			return out, fmt.Errorf("%w: %w: %s", ErrNotReady, ErrNeedsOwner, strings.Join(d.Reasons, "; "))
 		}
 	}
 	if o.BaseCheck && pr.Behind {
@@ -143,4 +164,51 @@ func mergeCmd(t forge.Target, n int, method, sha string, pin, del bool) []string
 
 func run(ctx context.Context, c forge.Client, t forge.Target, cmd []string) ([]byte, error) {
 	return c.Run(ctx, t.Dir, t.Env, cmd[0], cmd[1:]...)
+}
+
+func (o Options) rand(sha string) func() float64 {
+	if o.Rand != nil {
+		return o.Rand
+	}
+	h := fnv.New32a()
+	h.Write([]byte(sha))
+	return func() float64 { return float64(h.Sum32()) / (1 << 32) }
+}
+
+// readChange reads what merging sha would land: paths, added lines and commit
+// messages through git in the task's worktree (which has the commit: it is
+// what the agent pushed), and the description through the forge tool.
+func readChange(ctx context.Context, c forge.Client, t forge.Target, pr *forge.PR, sha string) (Change, error) {
+	git := func(args ...string) (string, error) {
+		b, err := c.Run(ctx, t.Dir, t.Env, "git", args...)
+		return string(b), err
+	}
+	base := "origin/" + pr.Base
+	var ch Change
+	var err error
+	var paths, diff string
+	if paths, err = git("diff", "--name-only", base+"..."+sha); err != nil {
+		return ch, err
+	}
+	ch.Paths = strings.Fields(paths)
+	if diff, err = git("diff", "-U0", base+"..."+sha); err != nil {
+		return ch, err
+	}
+	var added []string
+	for _, l := range strings.Split(diff, "\n") {
+		if strings.HasPrefix(l, "+") && !strings.HasPrefix(l, "+++") {
+			added = append(added, l)
+		}
+	}
+	ch.Added = strings.Join(added, "\n")
+	if ch.Messages, err = git("log", "--format=%B", base+".."+sha); err != nil {
+		return ch, err
+	}
+	body := []string{"gh", "pr", "view", fmt.Sprint(pr.Number), "--json", "body", "--jq", ".body"}
+	if t.Kind == forge.GitLab {
+		body = []string{"glab", "mr", "view", fmt.Sprint(pr.Number)}
+	}
+	b, err := run(ctx, c, t, body)
+	ch.Body = string(b)
+	return ch, err
 }
