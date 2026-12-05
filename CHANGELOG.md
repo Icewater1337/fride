@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Evidence before done: an agent's move of a task to Done (orchestrator, companion)
+  needs evidence of each point of the plan and no weakened tests, else the task
+  goes back to the agent with the missing points named; by hand it only warns.
+  On by default; `evidence.enabled` and `evidence.weakenedTests` in config.json.
 - `fride merge`: merge a task's pull request pinned to the commit that was
   checked (`gh pr merge --match-head-commit`, `glab mr merge --sha`); with
   `--auto`, an agent whose base moved has its branch updated and waits for

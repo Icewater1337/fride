@@ -594,7 +594,10 @@ for (const col of document.querySelectorAll('.column')) {
 }
 
 async function setStatus(slug, status, node) {
-  try { await api.put(`${nodeBase(node)}/tasks/${slug}/status`, { status }); }
+  try {
+    const v = await api.put(`${nodeBase(node)}/tasks/${slug}/status`, { status });
+    if (v && v.evidenceWarning) toast(v.evidenceWarning, 'info');
+  }
   catch (err) { toast(err.message); }
 }
 

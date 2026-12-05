@@ -135,6 +135,11 @@ func (h orchHost) CreateTask(n orchestrator.NewTask) (orchestrator.TaskInfo, err
 }
 
 func (h orchHost) SetStatus(slug, status string) error {
+	if store.Status(status) == store.StatusDone {
+		if err := h.s.evidenceGate(slug); err != nil {
+			return err
+		}
+	}
 	_, err := h.s.setStatus(slug, store.Status(status))
 	return err
 }
