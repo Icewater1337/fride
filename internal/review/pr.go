@@ -44,6 +44,9 @@ type PRLink struct {
 type Forge struct {
 	Kind string // gh or glab
 	Bin  string // the binary to run; Kind when empty
+	// Draft opens a new pull request as a draft: CI-proof repos wait for CI
+	// before anyone marks it ready.
+	Draft bool
 }
 
 // PROptions is one `fride pr`.
@@ -155,6 +158,7 @@ func OpenPR(ctx context.Context, cfg *config.Config, slug string, targets []Targ
 		}
 		fallback, _ := git(t.Dir, "log", "-1", "--format=%s")
 		f := opt.Forge(t.Dir)
+		f.Draft = t.CI
 		url, err := f.open(ctx, t.Dir, opt.Env, branch, baseBranch(t.Dir, t.Base), opt.Title, fallback, opt.Body, block)
 		if err != nil {
 			return res, fmt.Errorf("%s: %w", t.Name, err)
@@ -188,17 +192,27 @@ func notePR(cfg *config.Config, slug string, p Proof) {
 	if r == nil {
 		return
 	}
-	var links, proven []string
+	var links, proven, ci []string
 	for _, l := range r.Links {
 		links = append(links, l.URL)
 	}
 	for _, x := range p.Repos {
-		if !x.Unchanged {
+		switch {
+		case x.Unchanged:
+		case x.CI:
+			ci = append(ci, x.Repo+" "+short(x.Head))
+		default:
 			proven = append(proven, x.Repo+" "+short(x.Head))
 		}
 	}
-	text := fmt.Sprintf("Opened %s with its proof: build and tests passed on %s.",
-		strings.Join(links, ", "), strings.Join(proven, ", "))
+	text := fmt.Sprintf("Opened %s", strings.Join(links, ", "))
+	if len(proven) > 0 {
+		text += " with its proof: build and tests passed on " + strings.Join(proven, ", ")
+	}
+	text += "."
+	if len(ci) > 0 {
+		text += " CI is the proof for " + strings.Join(ci, ", ") + ": no local run."
+	}
 	if r.Needs != "" {
 		text += " Before Done, " + r.Needs + "."
 	}
@@ -316,6 +330,9 @@ func (f Forge) create(ctx context.Context, dir string, env []string, branch, bas
 		if base != "" {
 			args = append(args, "--target-branch", base)
 		}
+		if f.Draft {
+			args = append(args, "--draft")
+		}
 	} else {
 		file, err := bodyFile(body)
 		if err != nil {
@@ -325,6 +342,9 @@ func (f Forge) create(ctx context.Context, dir string, env []string, branch, bas
 		args = []string{"pr", "create", "--head", branch, "--title", title, "--body-file", file}
 		if base != "" {
 			args = append(args, "--base", base)
+		}
+		if f.Draft {
+			args = append(args, "--draft")
 		}
 	}
 	out, err := runIn(ctx, dir, env, f.bin(), args...)

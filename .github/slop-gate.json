@@ -1,0 +1,43 @@
+{
+  "enabled": true,
+  "mode": "fail",
+  "skipLabel": "slop-gate:skip",
+  "maxDiffLines": 800,
+  "maxNewFileLines": 500,
+  "ignorePaths": [
+    ".github/slop-gate/**"
+  ],
+  "generated": [
+    "**/*.lock",
+    "**/go.sum",
+    "**/package-lock.json",
+    "**/vendor/**",
+    "**/node_modules/**",
+    "**/dist/**",
+    "**/*.min.*",
+    "**/*.snap"
+  ],
+  "testPaths": [
+    "**/*_test.go",
+    "**/test_*.py",
+    "**/*.test.*",
+    "**/*.spec.*",
+    "**/test/**",
+    "**/tests/**",
+    "**/__tests__/**",
+    "**/test-*.sh"
+  ],
+  "allowRegexes": [
+    "1?555\\d{7}",
+    "1203630{10,}@g\\.us",
+    "\\b10\\.0\\.0\\.\\d\\b"
+  ],
+  "personalMode": "warn",
+  "allowHosts": [
+    "example.ts.net",
+    "*.example.ts.net",
+    "example.local",
+    "*.example.local",
+    "mac-mini"
+  ]
+}

@@ -54,8 +54,10 @@ type ProofRepo struct {
 	Dirty bool   `json:"dirty,omitempty"`
 	// Unchanged marks a repository the change does not touch: nothing ran, and
 	// its tree is kept to notice when that stops being true.
-	Unchanged bool    `json:"unchanged,omitempty"`
-	Checks    []Check `json:"checks,omitempty"`
+	Unchanged bool `json:"unchanged,omitempty"`
+	// CI marks a repository whose proof is its CI, not a local run.
+	CI     bool    `json:"ci,omitempty"`
+	Checks []Check `json:"checks,omitempty"`
 	// Err says why the repository could not be proven.
 	Err   string `json:"err,omitempty"`
 	Stale bool   `json:"stale,omitempty"` // computed when served
@@ -82,6 +84,8 @@ type Check struct {
 type Target struct {
 	RepoSpec
 	Build, Test string
+	// CI leaves the proof to the forge's CI: nothing runs here.
+	CI bool
 	// Checks are the commands for parts of the repository, run for the
 	// changed files their paths cover (checksFor).
 	Checks []settings.RepoCheck
@@ -211,6 +215,12 @@ func TakeProof(ctx context.Context, targets []Target, progress io.Writer) Proof 
 			continue
 		}
 		changed++
+		if t.CI {
+			r.CI = true
+			fmt.Fprintf(progress, "%s: CI is the proof, no local build or tests\n", t.Name)
+			p.Repos = append(p.Repos, r)
+			continue
+		}
 		if len(t.Checks) == 0 && t.Build == "" && t.Test == "" {
 			r.Err = fmt.Sprintf("no build or test command: set repos.%s.build and repos.%s.test in config.json", t.Name, t.Name)
 			fmt.Fprintf(progress, "%s: %s\n", t.Name, r.Err)
@@ -512,6 +522,10 @@ func (p Proof) Markdown() string {
 		version := "`" + short(r.Head) + "`"
 		if r.Dirty {
 			version += " + uncommitted"
+		}
+		if r.CI {
+			fmt.Fprintf(&b, "| %s | %s | CI | | not run here: the pull request's CI is the proof |\n", r.Repo, version)
+			continue
 		}
 		if r.Err != "" && len(r.Checks) == 0 {
 			fmt.Fprintf(&b, "| %s | %s | | | %s |\n", r.Repo, version, cell(r.Err))

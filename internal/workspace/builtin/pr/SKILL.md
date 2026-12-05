@@ -49,9 +49,18 @@ request.
   Never skip, weaken or delete a test to get it through.
 - **The push was refused:** somebody else pushed to the branch. Tell the user;
   do not force it.
+- **The pull request conflicts with its base or is behind it:** merge the base
+  in, resolve the conflicts yourself keeping both sides' intent, re-run the
+  tests, push, and wait for green CI, without asking. Ask only when a
+  resolution would drop someone else's change or needs a product decision.
 - **It says a person's approval is needed:** tell the user.
 
 Never open a pull request with `gh` or `glab` yourself.
+
+Exception: a repository the workspace guide marks "CI is the proof" (config
+`repos.<name>.proof: "ci"`). `fride pr` then skips the local build and tests
+and opens a draft; watch CI until green, fix failures, and ready or merge
+only as the guide says for that repository (`agentMerge`).
 
 ## 3. Report
 

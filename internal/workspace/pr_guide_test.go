@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Icewater1337/fride/internal/config"
+	"github.com/Icewater1337/fride/internal/settings"
 )
 
 func TestTheGuideSendsPullRequestsThroughThePRSkill(t *testing.T) {
@@ -20,7 +21,8 @@ func TestTheGuideSendsPullRequestsThroughThePRSkill(t *testing.T) {
 	b, _ := os.ReadFile(filepath.Join(cfg.WorkspaceDir("t1"), "CLAUDE.md"))
 	for _, want := range []string{prHeading, "follow the `pr` skill", ".claude/skills/pr/SKILL.md",
 		"Never open a pull request", "fride proof", "fride task base",
-		".claude/skills/pr-review/SKILL.md", "only when the user asks for a review"} {
+		".claude/skills/pr-review/SKILL.md", "only when the user asks for a review",
+		"merge the base\ninto the branch", "without asking the owner"} {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("guide lacks %q", want)
 		}
@@ -89,4 +91,24 @@ func readGuide(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+func TestGuideSaysPerRepoWhereCIIsTheProof(t *testing.T) {
+	cfg := &config.Config{WorkspaceRoot: t.TempDir(), Settings: &settings.Settings{Repos: map[string]*settings.Repo{
+		"fridolin": {Proof: "ci", AgentMerge: true}, "other": {Proof: "ci"}, "plain": {}}}}
+	if err := os.MkdirAll(cfg.WorkspaceDir("t1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteGuide(cfg, "t1", []string{"fridolin"}, "claude", "feat/x"); err != nil {
+		t.Fatal(err)
+	}
+	got := readGuide(t, filepath.Join(cfg.WorkspaceDir("t1"), "CLAUDE.md"))
+	for _, want := range []string{"**fridolin: CI is the proof.**", "fride merge --auto --delete-branch", "**other: CI is the proof.**", "Leave ready and merge to the owner"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("guide lacks %q", want)
+		}
+	}
+	if strings.Contains(got, "plain: CI") {
+		t.Error("a repo on the default local proof must not be mentioned")
+	}
 }
