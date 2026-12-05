@@ -485,7 +485,11 @@ func (s *Server) companionReply(w http.ResponseWriter, r *http.Request, raw stri
 // The workspace and the branches stay: archiving or removing them is the
 // companion's next step (export, then DELETE /api/tasks/<task>).
 func (s *Server) companionClose(w http.ResponseWriter, slug string) {
-	t, err := s.setStatus(slug, store.StatusDone)
+	err := s.evidenceGate(slug)
+	var t *store.Task
+	if err == nil {
+		t, err = s.setStatus(slug, store.StatusDone)
+	}
 	if err != nil {
 		code := 400
 		if _, gerr := s.st.Get(slug); gerr != nil {

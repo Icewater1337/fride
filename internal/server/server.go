@@ -168,6 +168,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/env", s.handleEnv)
 	mux.HandleFunc("/api/mem", s.handleMem)
 	mux.HandleFunc("/api/review/queue", s.handleReviewQueue)
+	mux.HandleFunc("/api/lessons", s.handleLessons)              // the learning loop: lessons.go
 	mux.HandleFunc("/api/quality", s.handleQuality)              // the quality record: quality.go
 	mux.HandleFunc("/api/quality/", s.handleQuality)             // refresh, incidents, evals
 	mux.HandleFunc("/api/git/identities", s.handleGitIdentities) // no tokens, only has_token
@@ -340,6 +341,9 @@ func (s *Server) handleSuggestBranch(w http.ResponseWriter, r *http.Request) {
 
 type taskView struct {
 	*store.Task
+	// EvidenceWarning is set on a move to Done by hand whose plan lacks
+	// evidence: the board shows it, and nothing was blocked.
+	EvidenceWarning string `json:"evidenceWarning,omitempty"`
 	// Agent shadows the stored value so the UI always gets a concrete one: a
 	// task created before the choice existed has none, and is a Claude task.
 	Agent     agent.Kind `json:"agent"`
@@ -884,7 +888,13 @@ func (s *Server) handleTask(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, err)
 			return
 		}
-		writeJSON(w, 200, s.view(updated, true))
+		v := s.view(updated, true)
+		if req.Status == store.StatusDone { // by hand: warn, never block
+			if d := s.evidenceCheck(slug); !d.OK() {
+				v.EvidenceWarning = d.Instruction()
+			}
+		}
+		writeJSON(w, 200, v)
 
 	case action == "stack/up" && r.Method == http.MethodPost:
 		var req struct {
@@ -1432,6 +1442,9 @@ func (s *Server) setStatus(slug string, status store.Status) (*store.Task, error
 	} else {
 		log.Printf("task %s: rationale written to %s", slug, path)
 	}
+	// The retro reads the record, so it runs after the rationale and before
+	// anything is torn down; in the background, as it asks a model.
+	go s.retro(updated)
 	// Publishing talks to the ledger's server, so it runs in the background:
 	// closing a task must not wait on a network round trip.
 	if journal.PublishOnDone(s.cfg) {

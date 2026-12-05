@@ -134,6 +134,8 @@ backend's compose file.
 | `companion` | `{ "enabled": true, "webhookUrl": "http://127.0.0.1:8770/fride" }`: run under a local companion program. See [companion](#companion). |
 | `git` | `{ "identities": [...], "default": "github" }`: the git identities a task can commit and push as. See [git](#git). |
 | `review` | `{ "tabDisabled": false, "maxRounds": 3, "finders": 3, "agree": 2, "approvals": {...} }`: whether the Review tab is shown (hidden by default), the cap on a task's review rounds, how many finders the AI pass runs and must agree, and how many human approvals each review tier needs before a task can be Done. See [review](#review). |
+| `evidence` | `{ "enabled": true, "weakenedTests": true }`: an agent cannot mark a task done without evidence of each point of its plan. On unless turned off. See [evidence](#evidence). |
+| `lessons` | `{ "enabled": true, "briefCap": 12 }`: the learning loop, on unless turned off. See [lessons](#lessons). |
 | `quality` | How often `fride serve` updates the quality record and replays the AI review's eval set. See [quality](#quality). |
 | `pullRequests` | `{ "watch": true, "feedback": true }`: follow the pull requests of task branches, and tell agents what is wrong with theirs. On unless turned off. See [pullRequests](#pullrequests). |
 | `mergeSafety` | `{ "pinnedMerge": true, "baseCheck": true, "autoMerge": true, "spotCheck": 0.2, ... }`: brakes on an agent merging its own pull request: pinned commit, base check, risk-routed auto-merge. Every switch is on unless turned off; also per repo. See [mergeSafety](#mergesafety). |
@@ -559,6 +561,73 @@ change needs; see [REVIEW.md](REVIEW.md#review-rounds) and
 | `approvals` | How many human approvals, given in the Review tab, each review tier needs before the task can be Done: `{ "auto": 0, "normal": 1, "risky": 2 }`, which are the defaults. A tier left out keeps its default. Each count is between 0 and 5. All zeros turns the gate off: tiers are still worked out and shown, and Done never waits for an approval. Set that where something other than a person closes tasks (a companion's close, the orchestrator). `repos.<name>.review.approvals` overrides it for one repository. |
 
 Edits apply from the next reload of config.json.
+
+## evidence
+
+An agent cannot mark a task done by saying so. When the orchestrator or the
+companion moves a task to Done, FrIDE checks every point of the task's plan:
+the bullet or numbered lines of its latest `plan` entry (`fride note plan`),
+numbered P1, P2… in order. Each needs an evidence note in the decision log:
+
+```bash
+fride note note "evidence P1: file path/in/repo.go"       # committed in a repo of the task
+fride note note "evidence P2: test TestWidgetRenders"     # found in a committed test file of the change
+fride note note "evidence P3: check"                      # the last `fride proof` passed
+fride note note "evidence P4: verified by hand: opened the page, saw it render"
+```
+
+A claim that does not hold (a file that is not committed, a test not found, no
+green proof, a by-hand note that does not say how) is not evidence. The change
+must also not have weakened tests: a deleted test file, a skipped test, or a
+test file that lost 5 or more lines more than it gained. Missing evidence
+refuses the move and types an instruction naming the missing points into the
+task's agent. A task with no plan has no points and is not held.
+
+A move to Done **by hand** from the board is never blocked: it succeeds and
+shows the same message as a warning.
+
+```json
+"evidence": { "enabled": true, "weakenedTests": true }
+```
+
+| Key | Meaning |
+| --- | --- |
+| `enabled` | Default `true`. `false` turns the whole check off, warnings included. |
+| `weakenedTests` | Default `true`. `false` skips only the weakened-tests part. |
+
+There is no per-repository switch: the plan belongs to the task, not to a
+repository.
+
+## lessons
+
+The learning loop. When a task is moved to Done and had problems (issues in its
+decision log, decisions the owner made against the agent, a change that needed
+several review rounds), a retro agent proposes the cause and the text of a
+lesson. FrIDE's code does the counting, deduplication, tagging and capping.
+A lesson carries the repository, the agent role (`coder`, `reviewer`,
+`orchestrator`, or none for all) and the area (a path in the repository, or
+none) it applies to. Every new workspace's agent guide carries the lessons
+for its repositories and role whose area exists in the worktree, most repeated
+first, at most `briefCap`. A lesson that has come up in 3 tasks is flagged as
+one that should become a check: it appears in its own section of `LESSONS.md`
+and in the web view, and is added to the finished task's follow-ups, so it
+reaches the owner through the rationale document.
+
+```json
+"lessons": { "enabled": true, "briefCap": 12 }
+```
+
+| Key | Meaning |
+| --- | --- |
+| `enabled` | Default `true`. `false` stops the retro and leaves lessons out of new briefs; the files stay. |
+| `briefCap` | Most lessons in one agent's brief, 1 to 50. Default 12. |
+
+Where they live: `$FRIDE_HOME/lessons/lessons.json` is the source of truth and
+`LESSONS.md` beside it is generated from it (overwritten on every change). Edit
+or delete lessons in the JSON by hand: an entry FrIDE cannot read is kept as it
+is and never crashes anything, and a file that is not a JSON list is left
+untouched and reported. The Reviews view shows them, and `fride lessons` lists
+them. A task counts once per lesson, so running a retro twice changes nothing.
 
 ## quality
 
