@@ -41,3 +41,19 @@ func TestMergeSafetyPolicyDefaultsAndOverrides(t *testing.T) {
 		t.Fatalf("clamped to 1: %+v", got)
 	}
 }
+
+func TestMergeSafetyBrakeDefaultsAndOverride(t *testing.T) {
+	d := (*Settings)(nil).MergeSafetyOf("x")
+	if !d.StallBrake || d.MaxFailedRuns != 5 {
+		t.Fatalf("%+v", d)
+	}
+	off, ten, zero := false, 10, 0
+	s := &Settings{MergeSafety: &MergeSafety{MaxFailedRuns: &ten},
+		Repos: map[string]*Repo{"a": {MergeSafety: &MergeSafety{StallBrake: &off, MaxFailedRuns: &zero}}}}
+	if got := s.MergeSafetyOf("a"); got.StallBrake || got.MaxFailedRuns != 0 {
+		t.Fatalf("%+v", got)
+	}
+	if got := s.MergeSafetyOf("b"); !got.StallBrake || got.MaxFailedRuns != 10 {
+		t.Fatalf("%+v", got)
+	}
+}

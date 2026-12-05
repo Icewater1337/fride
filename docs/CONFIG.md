@@ -666,7 +666,7 @@ an agent merging on its own; without it a person is merging, and nothing below
 blocks them: it is only warned about on stderr.
 
 ```json
-"mergeSafety": { "pinnedMerge": true, "baseCheck": true, "autoMerge": true, "spotCheck": 0.2 }
+"mergeSafety": { "pinnedMerge": true, "baseCheck": true, "autoMerge": true, "spotCheck": 0.2, "stallBrake": true, "maxFailedRuns": 5 }
 ```
 
 | field | meaning |
@@ -687,6 +687,21 @@ hand (no `--auto`) is never blocked by the policy.
 | `personalInfoCheck` | Any personal data in the added diff lines, the commit messages or the pull request body blocks the auto-merge: emails (other than noreply and example addresses), phone numbers, WhatsApp ids, absolute home paths (`/Users/<name>`, `/home/<name>`), private and tailnet addresses, tokens and keys. Default `true`. |
 | `denyPatterns` | Extra case-insensitive regular expressions the check looks for: names of people, your machines' hostnames. FrIDE cannot know them, so they live here. A pattern that does not compile blocks too. |
 | `spotCheck` | Share (0 to 1) of changes that would auto-merge and go to the owner anyway. Default `0.2`; `0` is off. The draw comes from the head commit, so asking again about the same commit gets the same answer. |
+
+**Loop caps and the stall brake.** An agent that fixes and retries can loop all
+night. FrIDE counts a task's failed CI runs (a new failing head commit of a
+pull request it follows) and failed `fride proof` / `fride pr` runs. When the
+**same failure** comes back twice in a row (same failing checks and output, by
+fingerprint: numbers, timings and hashes ignored) or the cap is reached, it
+stops typing the failure into the agent, tells the agent to stop, and tells the
+owner "not converging" as news. A green run clears the count. Review rounds
+keep their own cap, `review.maxRounds` (default 3). The brake only stops
+automation: `fride proof` run by hand just prints the warning.
+
+| field | meaning |
+|---|---|
+| `stallBrake` | `false` turns the brake off (CI failures are then capped by the old limit of 3 tellings per pull request). Default `true`. |
+| `maxFailedRuns` | Cap on failed CI or proof runs per task. Default `5`; `0` is no cap. |
 
 The check errs towards a finding: a false alarm costs a look, a miss publishes
 the data. What cannot be read (the commit is not in the worktree) escalates. Each

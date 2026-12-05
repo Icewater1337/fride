@@ -19,6 +19,11 @@
   FrIDE's own. Switches `mergeSafety.autoMerge`, `protectedPaths`,
   `personalInfoCheck`, `denyPatterns`, `spotCheck`; all on by default, per repo
   too; a merge by hand is never blocked.
+- Loop caps and stall brake: a task's failed CI and proof runs are counted
+  (default cap 5, `mergeSafety.maxFailedRuns`); the same failure twice in a row
+  (fingerprint of the failing checks and output) stops the loop and tells the
+  owner "not converging" as news, instead of typing it into the agent again.
+  Switch `mergeSafety.stallBrake`, on by default, per repo too; by hand it only warns.
 - Learning loop: a retro after a task with problems records lessons, tagged with
   repository, role and area, in `$FRIDE_HOME/lessons/` (`lessons.json` is the
   source, `LESSONS.md` is generated, the Reviews view and `fride lessons` show

@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/Icewater1337/fride/internal/forge"
+	"github.com/Icewater1337/fride/internal/mergesafety"
+	"github.com/Icewater1337/fride/internal/settings"
 )
 
 // Feedback from a task's pull requests.
@@ -55,7 +57,13 @@ type prSent struct {
 	// GaveUp: the user has been told FrIDE stopped. Failed: typing failed,
 	// and the user has been told so. Each is said once.
 	GaveUp bool `json:"gaveUp,omitempty"`
-	Failed bool `json:"failed,omitempty"`
+	// Run, Seen and Stalled are the stall brake's (mergesafety.Ledger): the
+	// failed CI runs of this pull request, the signature last counted, and
+	// whether it was stopped as not converging.
+	Run     mergesafety.Ledger `json:"run,omitzero"`
+	Seen    string             `json:"seen,omitempty"`
+	Stalled bool               `json:"stalled,omitempty"`
+	Failed  bool               `json:"failed,omitempty"`
 }
 
 // prNudge is one condition worth telling an agent about.
@@ -67,6 +75,9 @@ type prNudge struct {
 	// once: a review or comment withheld because its author is not trusted
 	// (forge.Trust).
 	note bool
+	// fp is the fingerprint of a CI failure and repo the pull request's, for
+	// the stall brake; empty for conditions it does not count.
+	fp, repo string
 }
 
 // noted is the signature of a note that has been told.
@@ -161,7 +172,25 @@ func (o *Orchestrator) prDue(slug string, prs []forge.PR) (next *prNudge, change
 		n := todo[i]
 		// Read afresh: setPRSent may have made the map since sent was read.
 		s := o.st.PRSent[slug][n.key]
+		if n.fp != "" && s.Seen != n.sig {
+			// A new failing head commit: one more failed run.
+			s.Seen = n.sig
+			if b := o.brakeFor(n.repo); b.StallBrake {
+				if why := s.Run.Failure(n.fp, b.MaxFailedRuns); why != "" && !s.Stalled {
+					s.Stalled = true
+					o.addTo(RoleError, slug, fmt.Sprintf("%s: not converging on %s: %s (%d failed CI runs). "+
+						"FrIDE stopped telling the agent about it. Look at it in the task's tab, or reply here with "+
+						"what the agent should do.", slug, n.what, why, s.Run.Fails))
+				}
+			}
+			o.setPRSent(slug, n.key, s)
+			changed = true
+		}
+		stalled := n.fp != "" && s.Stalled
+		braked := n.fp != "" && o.brakeFor(n.repo).StallBrake // the ledger, not maxPRTries, caps it
 		switch {
+		case stalled:
+			// Told the owner already.
 		case n.note:
 			if s.Sig != noted {
 				o.setPRSent(slug, n.key, prSent{Sig: noted})
@@ -170,7 +199,7 @@ func (o *Orchestrator) prDue(slug string, prs []forge.PR) (next *prNudge, change
 			}
 		case s.Sig == n.sig:
 			// Told already.
-		case s.Tries >= maxPRTries:
+		case s.Tries >= maxPRTries && !braked:
 			if !s.GaveUp {
 				s.GaveUp = true
 				o.setPRSent(slug, n.key, s)
@@ -229,7 +258,7 @@ func prPlan(pr forge.PR, sent map[string]prSent) (todo []prNudge, drop []string)
 	case pr.CI == forge.CIFailed && !pr.Pending && len(pr.Failed) > 0:
 		// Told once the head commit's checks have all finished, so a commit
 		// is one message and one try, whatever order its checks fail in.
-		todo = append(todo, prNudge{key: ci, sig: ciSig(pr), text: ciText(pr, label),
+		todo = append(todo, prNudge{key: ci, sig: ciSig(pr), fp: ciFingerprint(pr), repo: pr.Repo, text: ciText(pr, label),
 			what: "CI failing on " + prWhat(pr) + " (" + checkNames(pr.Failed) + ")"})
 	case pr.CI == forge.CIPassed && has(ci):
 		drop = append(drop, ci)
@@ -350,6 +379,24 @@ func threadSig(cs []forge.Comment, author string) string {
 		return ""
 	}
 	return last.ID
+}
+
+// ciFingerprint identifies a CI failure by its failed checks and their log
+// tails, so the same tests failing again is the same failure.
+func ciFingerprint(pr forge.PR) string {
+	var parts []string
+	for _, c := range pr.Failed {
+		parts = append(parts, c.Name, c.Log)
+	}
+	return mergesafety.Fingerprint(parts...)
+}
+
+// brakeFor is the stall brake's settings for a repo.
+func (o *Orchestrator) brakeFor(repo string) settings.MergeSafetyFor {
+	if o.BrakeFor == nil {
+		return (*settings.Settings)(nil).MergeSafetyOf(repo)
+	}
+	return o.BrakeFor(repo)
 }
 
 func ciSig(pr forge.PR) string {

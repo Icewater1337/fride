@@ -28,6 +28,15 @@ type MergeSafety struct {
 	// messages or pull request body hold personal data (emails, phone numbers,
 	// home paths, private addresses, tokens, DenyPatterns). Default true.
 	PersonalInfoCheck *bool `json:"personalInfoCheck,omitempty"`
+	// StallBrake stops, and tells the owner "not converging", when the same
+	// failure repeats twice in a row (same failing checks and output, by
+	// fingerprint) or MaxFailedRuns is reached, instead of looping. It only
+	// ever stops automation: a task driven by hand is warned, never blocked.
+	// Default true.
+	StallBrake *bool `json:"stallBrake,omitempty"`
+	// MaxFailedRuns caps the failed CI or proof runs of one task. Default 5;
+	// 0 is no cap. Review rounds have their own cap, review.maxRounds (3).
+	MaxFailedRuns *int `json:"maxFailedRuns,omitempty"`
 	// DenyPatterns are extra case-insensitive regular expressions the
 	// personal-info check looks for: people's names, the owner's hostnames.
 	// Kept in config.json so no name is ever in FrIDE's code.
@@ -42,6 +51,9 @@ var DefaultProtectedPaths = []string{
 	"**/migrations/**", "**/migrate/**",
 }
 
+// DefaultMaxFailedRuns is the failed-run cap when config.json does not say.
+const DefaultMaxFailedRuns = 5
+
 // DefaultSpotCheck is the share of auto-merging changes the owner sees anyway.
 const DefaultSpotCheck = 0.2
 
@@ -49,6 +61,8 @@ const DefaultSpotCheck = 0.2
 type MergeSafetyFor struct {
 	PinnedMerge, BaseCheck       bool
 	AutoMerge, PersonalInfoCheck bool
+	StallBrake                   bool
+	MaxFailedRuns                int
 	ProtectedPaths               []string
 	SpotCheck                    float64
 	DenyPatterns                 []string
@@ -77,10 +91,12 @@ func (s *Settings) MergeSafetyOf(repo string) MergeSafetyFor {
 		BaseCheck:         pick(func(m *MergeSafety) *bool { return m.BaseCheck }),
 		AutoMerge:         pick(func(m *MergeSafety) *bool { return m.AutoMerge }),
 		PersonalInfoCheck: pick(func(m *MergeSafety) *bool { return m.PersonalInfoCheck }),
+		StallBrake:        pick(func(m *MergeSafety) *bool { return m.StallBrake }),
+		MaxFailedRuns:     DefaultMaxFailedRuns,
 		ProtectedPaths:    DefaultProtectedPaths,
 		SpotCheck:         DefaultSpotCheck,
 	}
-	spotSet, pathsSet := false, false
+	spotSet, pathsSet, failsSet := false, false, false
 	for _, l := range layers { // the repo's layer comes first and wins
 		if l == nil {
 			continue
@@ -88,6 +104,10 @@ func (s *Settings) MergeSafetyOf(repo string) MergeSafetyFor {
 		if l.SpotCheck != nil && !spotSet {
 			spotSet = true
 			r.SpotCheck = min(max(*l.SpotCheck, 0), 1)
+		}
+		if l.MaxFailedRuns != nil && !failsSet {
+			failsSet = true
+			r.MaxFailedRuns = max(0, *l.MaxFailedRuns)
 		}
 		if l.ProtectedPaths != nil && !pathsSet {
 			pathsSet = true
