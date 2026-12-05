@@ -1,8 +1,11 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"net/http"
 	"os"
+	"time"
 
 	"github.com/Icewater1337/fride/internal/config"
 	"github.com/Icewater1337/fride/internal/forge"
@@ -51,6 +54,15 @@ func cmdMerge(cfg *config.Config, st *store.Store, args []string) {
 		case out.Updated:
 			fmt.Printf("%s: %s was behind %s; updated its branch. Wait for CI to pass again on the new head, then run `fride merge --auto` again.\n",
 				r.Name, out.PR.Name(), out.PR.Base)
+		case errors.Is(err, mergesafety.ErrNeedsOwner):
+			// The agent stops; the owner hears of it and merges by hand.
+			msg := fmt.Sprintf("%s (%s): an agent may not merge this on its own: %v. Review it and merge it by hand (`fride merge %s`).",
+				t.Slug, r.Name, err, t.Slug)
+			if e := serverCall(http.MethodPost, "/api/orchestrator/escalate", map[string]string{"task": t.Slug, "text": msg}, nil, 10*time.Second); e != nil {
+				fmt.Fprintf(os.Stderr, "fride: could not tell the owner (%v)\n", e)
+			}
+			fmt.Fprintf(os.Stderr, "fride: %s: %v\nThe owner has been told. Stop here: do not merge it another way.\n", r.Name, err)
+			failed = true
 		case err != nil:
 			fmt.Fprintf(os.Stderr, "fride: %s: %v\n", r.Name, err)
 			failed = true

@@ -466,6 +466,16 @@ func (o *Orchestrator) Reset() {
 
 // ------------------------------------------------------------------ talking
 
+// Escalate tells the owner something about a task that needs them, as news in
+// the place a stopped nudge is told: addTo reaches the threads that follow the
+// task, and through them the owner's messenger.
+func (o *Orchestrator) Escalate(task, text string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.addTo(RoleError, task, text)
+	o.save()
+}
+
 // Say puts the user's message to the orchestrator.
 //
 // It returns as soon as the message is accepted, not when the answer is ready.
