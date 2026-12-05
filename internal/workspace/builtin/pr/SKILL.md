@@ -49,6 +49,10 @@ request.
   Never skip, weaken or delete a test to get it through.
 - **The push was refused:** somebody else pushed to the branch. Tell the user;
   do not force it.
+- **The pull request conflicts with its base or is behind it:** merge the base
+  in, resolve the conflicts yourself keeping both sides' intent, re-run the
+  tests, push, and wait for green CI, without asking. Ask only when a
+  resolution would drop someone else's change or needs a product decision.
 - **It says a person's approval is needed:** tell the user.
 
 Never open a pull request with `gh` or `glab` yourself.
