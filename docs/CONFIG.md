@@ -136,6 +136,7 @@ backend's compose file.
 | `review` | `{ "tabDisabled": false, "maxRounds": 3, "finders": 3, "agree": 2, "approvals": {...} }`: whether the Review tab is shown (hidden by default), the cap on a task's review rounds, how many finders the AI pass runs and must agree, and how many human approvals each review tier needs before a task can be Done. See [review](#review). |
 | `quality` | How often `fride serve` updates the quality record and replays the AI review's eval set. See [quality](#quality). |
 | `pullRequests` | `{ "watch": true, "feedback": true }`: follow the pull requests of task branches, and tell agents what is wrong with theirs. On unless turned off. See [pullRequests](#pullrequests). |
+| `mergeSafety` | `{ "pinnedMerge": true, "baseCheck": true }`: brakes on an agent merging its own pull request. Every switch is on unless turned off; also per repo. See [mergeSafety](#mergesafety). |
 
 ## repos.&lt;name&gt;
 
@@ -585,6 +586,26 @@ server, a crontab does the same; its `PATH` has to reach both `fride` and
 PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
 0 7 * * * fride quality >/dev/null && fride review eval --max 5
 ```
+
+## mergeSafety
+
+`fride merge [task] [--auto] [--squash|--rebase] [--sha <sha>]` merges the
+task's pull requests (GitHub through `gh`, GitLab through `glab`). `--auto` is
+an agent merging on its own; without it a person is merging, and nothing below
+blocks them: it is only warned about on stderr.
+
+```json
+"mergeSafety": { "pinnedMerge": true, "baseCheck": true }
+```
+
+| field | meaning |
+|---|---|
+| `pinnedMerge` | Merge only the commit that was checked: `gh pr merge --match-head-commit <sha>` (`glab mr merge --sha`), so a push that landed after CI was read is refused by the forge. `--sha` names the commit that passed; without it, the head read just now. Default `true`. |
+| `baseCheck` | With `--auto`, when the base moved since (the branch is behind), update the branch (`gh pr update-branch`, `glab mr rebase`) and stop; merge again once CI is green on the new head. By hand it only warns. Default `true`. |
+
+With `--auto`, a pull request whose CI has not passed is refused as well. Each
+switch can be set per repo under `repos.<name>.mergeSafety`, which wins over
+the top level.
 
 ## pullRequests
 

@@ -81,6 +81,9 @@ type PR struct {
 	Failed  []Check `json:"failed,omitempty"`
 
 	Mergeable string `json:"mergeable,omitempty"`
+	// Behind says the base has commits the branch lacks, so CI ran on a tree
+	// that is not what merging would make.
+	Behind bool `json:"behind,omitempty"`
 	// Parent is the open pull request whose branch this one targets: it is
 	// stacked on it, and conflicts with that branch are expected until the
 	// parent merges. Only looked for while this one conflicts.

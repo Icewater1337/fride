@@ -216,6 +216,7 @@ func (g *ghPR) pr() *PR {
 	case g.Mergeable == "MERGEABLE":
 		pr.Mergeable = Mergeable
 	}
+	pr.Behind = g.MergeStateStatus == "BEHIND"
 	switch g.ReviewDecision {
 	case "APPROVED":
 		pr.Review = Approved

@@ -298,6 +298,7 @@ func (m glMR) pr() *PR {
 			pr.Mergeable = Mergeable
 		}
 	}
+	pr.Behind = m.DetailedStatus == "need_rebase"
 	switch m.DetailedStatus {
 	case "requested_changes":
 		// Who requested them is read with the reviewers (gitlab), and what
