@@ -527,6 +527,12 @@ Review the change only when the user asks for a review: then follow
 ` + "`.claude/skills/pr-review/SKILL.md`" + `. Do not start review subagents, ` + "`/code-review`" + `
 or a repository's review skill on your own.
 
+When a pull request conflicts with its base or is behind it, merge the base
+into the branch, resolve the conflicts yourself keeping both sides' intent,
+re-run the tests, push, and wait for green CI, without asking the owner. Ask
+only when a resolution would drop someone else's change or needs a product
+decision.
+
 ` + "`fride proof`" + ` runs the build and the tests alone, without opening anything.
 If you move a branch onto another base (a rebase onto main, a pull request
 aimed at another branch), run ` + "`fride task base <task> <repo> <ref>`" + ` too: the proof
