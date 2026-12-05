@@ -1,9 +1,16 @@
 package main
 
 import (
+	"net/http"
+	"path/filepath"
+	"strings"
+	"time"
+
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/Icewater1337/fride/internal/atomicfile"
+	"github.com/Icewater1337/fride/internal/mergesafety"
 	"os"
 	"os/signal"
 	"syscall"
@@ -47,6 +54,7 @@ func cmdProof(cfg *config.Config, st *store.Store, args []string) {
 	defer stop()
 	p := review.TakeProof(ctx, proofTargets(cfg, t), os.Stderr)
 	check(review.SaveProof(cfg, t.Slug, p))
+	brakeProof(cfg, t.Slug, p)
 	if asJSON {
 		b, _ := json.MarshalIndent(p, "", "  ")
 		fmt.Println(string(b))
@@ -98,10 +106,14 @@ func cmdPR(cfg *config.Config, st *store.Store, args []string) {
 	defer stop()
 	res, err := review.OpenPR(ctx, cfg, t.Slug, proofTargets(cfg, t), opt)
 	if err == review.ErrProofFailed {
+		brakeProof(cfg, t.Slug, res.Proof)
 		fmt.Print(res.Proof.Markdown())
 		check(fmt.Errorf("%v: %s. Fix the cause, commit, and run `fride pr` again", err, proofFailure(res.Proof)))
 	}
 	check(err)
+	if res.Proof.OK {
+		brakeProof(cfg, t.Slug, res.Proof) // a green proof clears the count
+	}
 	// OpenPR has printed each link as it opened its pull request.
 	r := res.Proof.PR
 	if r.Needs != "" {
@@ -119,4 +131,57 @@ func forgeFor(st *settings.Settings, dir string) review.Forge {
 		return review.Forge{Kind: "glab"}
 	}
 	return review.Forge{Kind: "gh"}
+}
+
+// brakeProof counts a proof run for the stall brake (mergesafety.Ledger):
+// a failed run adds to the task's count, a green one clears it. When the same
+// failure comes back or the cap is reached it tells the agent to stop and the
+// owner as news. It never fails the proof or the command: a person running
+// `fride proof` by hand is only warned.
+func brakeProof(cfg *config.Config, slug string, p review.Proof) {
+	path := filepath.Join(cfg.StateDir, "merge-safety", slug+".json")
+	var l mergesafety.Ledger
+	if b, err := os.ReadFile(path); err == nil {
+		_ = json.Unmarshal(b, &l)
+	}
+	defer func() { _ = atomicfile.WriteJSON(path, l, 0o644) }()
+	if p.OK {
+		l.Success()
+		return
+	}
+	repo, parts := "", []string{p.Err}
+	for _, r := range p.Repos {
+		for _, c := range r.Checks {
+			if !c.OK {
+				if repo == "" {
+					repo = r.Repo
+				}
+				parts = append(parts, r.Repo, c.Kind, c.Part, c.Command, tailLines(c.Output, 20))
+			}
+		}
+	}
+	b := cfg.Settings.MergeSafetyOf(repo)
+	if !b.StallBrake {
+		return
+	}
+	why := l.Failure(mergesafety.Fingerprint(parts...), b.MaxFailedRuns)
+	if why == "" {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "fride: NOT CONVERGING (%d failed proof runs): %s. Stop retrying: tell the user what you "+
+		"tried and what still fails, and wait for their decision.\n", l.Fails, why)
+	text := fmt.Sprintf("%s: not converging: the proof failed %d times, and %s. The agent was told to stop. "+
+		"Look at it in the task's tab.", slug, l.Fails, why)
+	if err := serverCall(http.MethodPost, "/api/orchestrator/escalate", map[string]string{"task": slug, "text": text}, nil, 10*time.Second); err != nil {
+		fmt.Fprintf(os.Stderr, "fride: could not tell the owner (%v)\n", err)
+	}
+}
+
+// tailLines is the last n lines of s.
+func tailLines(s string, n int) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
 }

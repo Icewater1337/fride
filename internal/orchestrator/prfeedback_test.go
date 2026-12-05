@@ -8,6 +8,7 @@ import (
 
 	"github.com/Icewater1337/fride/internal/agent"
 	"github.com/Icewater1337/fride/internal/forge"
+	"github.com/Icewater1337/fride/internal/settings"
 )
 
 func (f *fakeHost) PullRequests(slug string) []forge.PR {
@@ -196,6 +197,7 @@ func TestEachConditionIsItsOwnMessage(t *testing.T) {
 func TestPRFeedbackGivesUpAndRearmsOnGreen(t *testing.T) {
 	h := newFakeHost()
 	o := newTestOrch(t, h)
+	o.BrakeFor = func(string) settings.MergeSafetyFor { return settings.MergeSafetyFor{} } // the bound under test is maxPRTries
 	for i := 0; i < maxPRTries+2; i++ {
 		h.setPRs("t1", failingCI(fmt.Sprintf("sha%d", i))) // a new commit, failing again
 		ready(o)
@@ -501,5 +503,71 @@ func TestThreadSigKnowsAnAppsReplies(t *testing.T) {
 	cs = append(cs, forge.Comment{ID: "3", Author: "reviewer"})
 	if s := threadSig(cs, "app/fride-app"); s != "3" {
 		t.Fatalf("the reviewer's answer: %q", s)
+	}
+}
+
+func failingCIWith(sha, log string) forge.PR {
+	pr := failingCI(sha)
+	pr.Failed[0].Log = log
+	return pr
+}
+
+func stalledMessages(o *Orchestrator) (n int) {
+	for _, m := range messagesOf(o) {
+		if m.Role == RoleError && strings.Contains(m.Text, "not converging") {
+			n++
+		}
+	}
+	return n
+}
+
+// The same failure on two commits in a row is a loop, not progress: the
+// agent is not told a second time and the owner is, once.
+func TestStallBrakeStopsOnTheSameFailureTwice(t *testing.T) {
+	h := newFakeHost()
+	o := newTestOrch(t, h)
+	for i, sha := range []string{"sha1", "sha2", "sha3"} {
+		// Only timings and line numbers differ: the same failing test.
+		h.setPRs("t1", failingCIWith(sha, fmt.Sprintf("--- FAIL: TestLogin (0.%d1s)\nlogin_test.go:%d: boom", i, 10+i)))
+		ready(o)
+		o.prFeedback(atPrompt(), nil)
+	}
+	if n := len(h.sentTexts()); n != 1 {
+		t.Fatalf("typed %d times, want 1 (the repeat is not told)", n)
+	}
+	if n := stalledMessages(o); n != 1 {
+		t.Fatalf("owner told %d times, want once", n)
+	}
+}
+
+// Different failures are progress, up to the cap of failed runs.
+func TestStallBrakeCapsFailedRuns(t *testing.T) {
+	h := newFakeHost()
+	o := newTestOrch(t, h)
+	for i := 0; i < 7; i++ {
+		h.setPRs("t1", failingCIWith(fmt.Sprintf("sha%d", i), fmt.Sprintf("--- FAIL: TestCase%c", 'A'+i)))
+		ready(o)
+		o.prFeedback(atPrompt(), nil)
+	}
+	if n := len(h.sentTexts()); n != settings.DefaultMaxFailedRuns-1 {
+		t.Fatalf("typed %d times, want %d", n, settings.DefaultMaxFailedRuns-1)
+	}
+	if n := stalledMessages(o); n != 1 {
+		t.Fatalf("owner told %d times, want once", n)
+	}
+}
+
+// Switched off, the old bound (maxPRTries) is all there is.
+func TestStallBrakeOff(t *testing.T) {
+	h := newFakeHost()
+	o := newTestOrch(t, h)
+	o.BrakeFor = func(string) settings.MergeSafetyFor { return settings.MergeSafetyFor{} }
+	for i := 0; i < 4; i++ {
+		h.setPRs("t1", failingCI(fmt.Sprintf("sha%d", i)))
+		ready(o)
+		o.prFeedback(atPrompt(), nil)
+	}
+	if n := len(h.sentTexts()); n != maxPRTries || stalledMessages(o) != 0 {
+		t.Fatalf("typed %d, stalled %d", n, stalledMessages(o))
 	}
 }

@@ -121,6 +121,7 @@ func (s *Server) allowedOrigin(o string) bool {
 func New(cfg *config.Config, st *store.Store, terms *term.Manager, web fs.FS, port int) *Server {
 	s := &Server{cfg: cfg, st: st, terms: terms, web: web, port: port, prs: newPRState()}
 	s.orch = orchestrator.New(cfg.StateDir, cfg.WorkspaceRoot, cfg.ClaudeBin, orchHost{s})
+	s.orch.BrakeFor = cfg.Settings.MergeSafetyOf
 	return s
 }
 

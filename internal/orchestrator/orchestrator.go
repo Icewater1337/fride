@@ -16,6 +16,7 @@ import (
 	"github.com/Icewater1337/fride/internal/agent"
 	"github.com/Icewater1337/fride/internal/atomicfile"
 	"github.com/Icewater1337/fride/internal/panels"
+	"github.com/Icewater1337/fride/internal/settings"
 )
 
 // The two modes. Chat is a conversation: the orchestrator only ever acts when
@@ -154,11 +155,14 @@ func (t turn) threads() []int {
 
 // Orchestrator is the supervising agent. One per server.
 type Orchestrator struct {
-	mu    sync.Mutex
-	path  string
-	host  Host
-	brain *brain
-	st    state
+	// BrakeFor gives a repo's merge-safety settings (the stall brake); nil
+	// means the defaults.
+	BrakeFor func(repo string) settings.MergeSafetyFor
+	mu       sync.Mutex
+	path     string
+	host     Host
+	brain    *brain
+	st       state
 	// panels are the web UI tabs the orchestrator builds (panels.go).
 	panels *panels.Store
 	// attachDir holds the screenshots attached to the chat (attachments.go).
