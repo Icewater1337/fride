@@ -85,6 +85,11 @@ keeps a page about it, written by its agent as the work happens, and
 *Publish idea* sends the page to the team's ideas repository (see `ideas` in
 docs/CONFIG.md).
 
+**Lessons.** What tasks that had problems taught is kept in
+`$FRIDE_HOME/lessons/` (`lessons.json`, and a generated `LESSONS.md`), shown in
+the Reviews view, and handed to new agents by repository, role and area. On by
+default; `"lessons": { "enabled": false }` turns it off (docs/CONFIG.md, lessons).
+
 **Review.** Hidden by default, and Done then waits for no approval;
 `"review": { "tabDisabled": false }` in config.json brings back what this
 paragraph describes. The *Review* tab, first in a task's tab bar, shows what the

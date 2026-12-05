@@ -141,6 +141,7 @@ the stack. How the stack runs is described in config.json (see SETUP.md).
                                         (exit 1 while it lacks some); approvals are given
                                         in the Review tab
 
+  lessons [--json]                      what finished tasks taught, most repeated first
   quality [ls] [--repo R] [--since 90d|2026-01-31] [--by week|month] [--no-fetch]
           [--json]                      what became of the tasks' changes after they
                                         merged: reverted, followed up, incident (fetches
@@ -295,6 +296,8 @@ func main() {
 		cmdIdea(cfg, st, os.Args[2:])
 	case "skill":
 		cmdSkill(cfg, st, os.Args[2:])
+	case "lessons":
+		cmdLessons(cfg, os.Args[2:])
 	case "quality":
 		cmdQuality(cfg, st, os.Args[2:])
 	case "incident":

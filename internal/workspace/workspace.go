@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"github.com/Icewater1337/fride/internal/lessons"
 	"io"
 	"io/fs"
 	"os"
@@ -481,7 +482,7 @@ Two things make such an entry worth having, so put both in:
 
 Use ` + "`--source user`" + ` only for what the user actually decided. Your own
 choices stay unmarked, so that a reader can tell which calls were theirs.
-` + prSection + ideaSection(cfg)
+` + prSection + ideaSection(cfg) + lessonsSection(cfg, slug, names)
 	return os.WriteFile(filepath.Join(cfg.WorkspaceDir(slug), agent.GuideFile(agent.Normalize(agentKind))), []byte(body), 0o644)
 }
 
@@ -1129,4 +1130,23 @@ func CopyLocalConfig(cfg *config.Config, repo, dest string) (copied []string, no
 		return nil, []string{"unknown repository " + repo}
 	}
 	return copyIncludes(cfg, repo, r.Main, dest)
+}
+
+// lessonsSection is what earlier tasks learned that applies to this one: the
+// lessons for its repositories, for a coder, whose area exists in the
+// worktree, most repeated first and capped. An unreadable lessons file costs
+// the section, never the workspace.
+func lessonsSection(cfg *config.Config, slug string, repos []string) string {
+	if !cfg.Settings.LessonsEnabled() {
+		return ""
+	}
+	st, err := lessons.Load(lessons.Dir(cfg.StateDir))
+	if err != nil {
+		return ""
+	}
+	exists := func(repo, area string) bool {
+		_, err := os.Stat(filepath.Join(cfg.RepoDir(slug, repo), filepath.FromSlash(area)))
+		return err == nil
+	}
+	return lessons.Brief(lessons.ForTask(st, repos, lessons.RoleCoder, exists, cfg.Settings.LessonsBriefCap()))
 }
