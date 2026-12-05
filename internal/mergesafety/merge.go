@@ -27,6 +27,8 @@ type Options struct {
 	Auto bool
 	// Method is merge (default), squash or rebase.
 	Method string
+	// DeleteBranch removes the source branch after the merge.
+	DeleteBranch bool
 	// Sha is the commit the caller saw pass; "" means the head now.
 	Sha string
 }
@@ -88,7 +90,7 @@ func Merge(ctx context.Context, c forge.Client, t forge.Target, o Options) (Outc
 		}
 		out.Warnings = append(out.Warnings, pr.Name()+" is behind "+pr.Base+"; CI did not run on what merging makes")
 	}
-	_, err = run(ctx, c, t, mergeCmd(t, pr.Number, o.Method, sha, o.PinnedMerge))
+	_, err = run(ctx, c, t, mergeCmd(t, pr.Number, o.Method, sha, o.PinnedMerge, o.DeleteBranch))
 	out.Merged = err == nil
 	return out, err
 }
@@ -108,7 +110,7 @@ func updateCmd(t forge.Target, n int) []string {
 	return []string{"gh", "pr", "update-branch", strconv.Itoa(n)}
 }
 
-func mergeCmd(t forge.Target, n int, method, sha string, pin bool) []string {
+func mergeCmd(t forge.Target, n int, method, sha string, pin, del bool) []string {
 	if method == "" {
 		method = "merge"
 	}
@@ -121,12 +123,18 @@ func mergeCmd(t forge.Target, n int, method, sha string, pin bool) []string {
 		case "rebase":
 			cmd = append(cmd, "--rebase")
 		}
+		if del {
+			cmd = append(cmd, "--remove-source-branch")
+		}
 		if pin {
 			cmd = append(cmd, "--sha", sha)
 		}
 		return cmd
 	}
 	cmd := []string{"gh", "pr", "merge", num, "--" + method}
+	if del {
+		cmd = append(cmd, "--delete-branch")
+	}
 	if pin {
 		cmd = append(cmd, "--match-head-commit", sha)
 	}

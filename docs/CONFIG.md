@@ -591,7 +591,7 @@ PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
 
 ## mergeSafety
 
-`fride merge [task] [--auto] [--squash|--rebase] [--sha <sha>]` merges the
+`fride merge [task] [--auto] [--squash|--rebase] [--delete-branch] [--sha <sha>]` merges the
 task's pull requests (GitHub through `gh`, GitLab through `glab`). `--auto` is
 an agent merging on its own; without it a person is merging, and nothing below
 blocks them: it is only warned about on stderr.

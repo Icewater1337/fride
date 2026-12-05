@@ -91,7 +91,7 @@ func TestMergeAutoNeedsGreenCI(t *testing.T) {
 
 func TestGitLabCommands(t *testing.T) {
 	g := forge.Target{Kind: forge.GitLab}
-	if got := strings.Join(mergeCmd(g, 3, "squash", "abc", true), " "); got != "glab mr merge 3 --yes --squash --sha abc" {
+	if got := strings.Join(mergeCmd(g, 3, "squash", "abc", true, false), " "); got != "glab mr merge 3 --yes --squash --sha abc" {
 		t.Fatal(got)
 	}
 	if got := strings.Join(updateCmd(g, 3), " "); got != "glab mr rebase 3" {

@@ -19,6 +19,7 @@ func cmdMerge(cfg *config.Config, st *store.Store, args []string) {
 	auto, args := flagBool(args, "--auto")
 	squash, args := flagBool(args, "--squash")
 	rebase, args := flagBool(args, "--rebase")
+	del, args := flagBool(args, "--delete-branch")
 	sha, args := flagValue(args, "--sha")
 	method := "merge"
 	if squash {
@@ -39,7 +40,7 @@ func cmdMerge(cfg *config.Config, st *store.Store, args []string) {
 			continue
 		}
 		tg := forge.Target{Repo: r.Name, Dir: dir, Branch: r.Branch, Kind: kind, Host: host, Project: project, Env: env}
-		o := mergesafety.Options{MergeSafetyFor: cfg.Settings.MergeSafetyOf(r.Name), Auto: auto, Method: method, Sha: sha}
+		o := mergesafety.Options{MergeSafetyFor: cfg.Settings.MergeSafetyOf(r.Name), Auto: auto, Method: method, DeleteBranch: del, Sha: sha}
 		out, err := mergesafety.Merge(ctx, forge.Client{Run: forge.Exec}, tg, o)
 		for _, w := range out.Warnings {
 			fmt.Fprintf(os.Stderr, "fride: warning (%s): %s\n", r.Name, w)
