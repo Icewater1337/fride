@@ -103,7 +103,7 @@ func TestGuideSaysPerRepoWhereCIIsTheProof(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := readGuide(t, filepath.Join(cfg.WorkspaceDir("t1"), "CLAUDE.md"))
-	for _, want := range []string{"**fridolin: CI is the proof.**", "gh pr merge --merge --delete-branch", "**other: CI is the proof.**", "Leave ready and merge to the owner"} {
+	for _, want := range []string{"**fridolin: CI is the proof.**", "fride merge --auto --delete-branch", "**other: CI is the proof.**", "Leave ready and merge to the owner"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("guide lacks %q", want)
 		}

@@ -562,7 +562,7 @@ func ciSection(cfg *config.Config) string {
 			"Then watch CI (`gh pr checks --watch`, `gh run watch`) and fix failures until it is green, "+
 			"committing and pushing each fix. Never push to the base branch.", n)
 		if r.AgentMerge {
-			b.WriteString(" Once CI is green, mark it ready and merge it: `gh pr ready`, `gh pr merge --merge --delete-branch`.")
+			b.WriteString(" Once CI is green, mark it ready and merge it: `gh pr ready`, then `fride merge --auto --delete-branch` (it merges only the commit that passed, and refuses or escalates to the owner when the change needs them).")
 		} else {
 			b.WriteString(" Leave ready and merge to the owner.")
 		}

@@ -305,6 +305,8 @@ func main() {
 		cmdProof(cfg, st, os.Args[2:])
 	case "pr":
 		cmdPR(cfg, st, os.Args[2:])
+	case "merge":
+		cmdMerge(cfg, st, os.Args[2:])
 	case "repos":
 		cmdRepos(cfg)
 	default:

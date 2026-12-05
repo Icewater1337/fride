@@ -270,6 +270,7 @@ fride idea ls | idea cat <path> | idea publish [task]   # the ideas repository
 
 fride proof [task]                        # each changed repo's build and tests, as Markdown
 fride pr [task] --title "..." --body-file f.md   # prove, push, open or update the pull request
+fride merge [task] [--auto]               # merge pinned to the checked commit (mergeSafety in docs/CONFIG.md)
 
 fride fleet                               # this computer and your others (fleet mode)
 fride task move <task> <computer>         # continue a task on another computer

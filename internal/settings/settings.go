@@ -77,6 +77,8 @@ type Settings struct {
 	PullRequests *PullRequests `json:"pullRequests,omitempty"`
 	// Review tunes the AI review pass and caps review rounds (REVIEW.md).
 	Review *Review `json:"review,omitempty"`
+	// MergeSafety brakes merging by an agent (mergesafety.go).
+	MergeSafety *MergeSafety `json:"mergeSafety,omitempty"`
 	// Quality schedules the outcome record and the eval replay (REVIEW.md).
 	Quality *Quality `json:"quality,omitempty"`
 	// Panels configures the tabs the orchestrator builds in the web UI.
@@ -130,6 +132,8 @@ type Repo struct {
 	// tier rules come before the repo's own .fride/review.json and FrIDE's
 	// defaults (docs/REVIEW.md).
 	Review *RepoReview `json:"review,omitempty"`
+	// MergeSafety overrides the top-level mergeSafety for this repo.
+	MergeSafety *MergeSafety `json:"mergeSafety,omitempty"`
 	// Proof says what proves a change before its pull request: "local" (the
 	// default, empty too) runs Build and Test in the worktree, "ci" leaves it
 	// to the forge's CI, so `fride pr` opens the pull request without a local run.
