@@ -54,6 +54,10 @@ tell the user what you tried.
 
 ## Stopping
 
+For a repository the workspace guide marks "CI is the proof", CI is the only
+proof: keep fixing until green, then do what the guide says about ready and
+merge for it.
+
 Stop when every pipeline has passed or its pull request is merged or closed,
 when the user says so, or in the cases above. Then say, for each pull request,
 where it stands.

@@ -147,6 +147,8 @@ backend's compose file.
 | `setup` | Steps that prepare a fresh worktree, such as dependency installs or code generation. They run in the background when a task is created. They run again before a service from this repo starts, if a step's `creates` path is missing. |
 | `test` | A shell command that runs this repo's tests from a fresh checkout, installs included: `npm ci && npm test`, `go test ./...`. The Review tab's revert check runs it in a scratch worktree at the merge-base with only the changed test files in place, to see whether the tests notice the change. `fride proof` and `fride pr` run it in the task's worktree before a pull request (see [REVIEW.md](REVIEW.md)). |
 | `build` | A shell command that builds this repo in a task's worktree: `go build ./...`, `npm run build`, `./gradlew assemble`. `fride proof` and `fride pr` run it before `test`. What it writes must be git-ignored: a build that changes the tree it proves fails the proof. |
+| `proof` | `"local"` (the default) or `"ci"`. With `"ci"`, CI is this repo's proof: `fride proof` and `fride pr` skip the local build and tests, `fride pr` opens the pull request as a draft with a note that CI is the proof, and the workspace guide tells the agent to watch CI and fix failures until green. `fride pr` does not run a review in either mode (a review runs only on request, `/pr-review`). |
+| `agentMerge` | Default `false`. With `true` (and `proof: "ci"`), the guide lets the agent mark the pull request ready and merge it once CI is green (`gh pr ready`, `gh pr merge --merge --delete-branch`). Otherwise ready and merge stay with the owner. |
 | `checks` | Build and test commands for parts of a repository, such as the components of a monorepo: `fride proof` and `fride pr` run only the checks whose paths the change touches. See [below](#reposnamechecks). |
 | `review` | `{ "tiers": [...] }`: which review tier a change to this repo's paths falls in, and so how many human approvals it needs before the task can be Done. See [below](#reposnamereview). |
 
@@ -697,3 +699,11 @@ or one made by hand) is left alone. Deleting, moving or exporting a task never
 takes these files along: they stay here. A skill named after one of Claude
 Code's own commands (`ship`, say) replaces that command in workspaces, which is
 how a workspace gets a version of it that spans all of its repositories.
+
+### Example: a repository where CI is the proof
+
+fridolin's own repository (Icewater1337/fridolin) is proven by GitHub CI, because the local proof gets OOM-killed on small machines, and its agent may merge once CI is green:
+
+```json
+"repos": { "fridolin": { "proof": "ci", "agentMerge": true } }
+```
