@@ -340,6 +340,9 @@ func (s *Server) handleSuggestBranch(w http.ResponseWriter, r *http.Request) {
 
 type taskView struct {
 	*store.Task
+	// EvidenceWarning is set on a move to Done by hand whose plan lacks
+	// evidence: the board shows it, and nothing was blocked.
+	EvidenceWarning string `json:"evidenceWarning,omitempty"`
 	// Agent shadows the stored value so the UI always gets a concrete one: a
 	// task created before the choice existed has none, and is a Claude task.
 	Agent     agent.Kind `json:"agent"`
@@ -884,7 +887,13 @@ func (s *Server) handleTask(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, err)
 			return
 		}
-		writeJSON(w, 200, s.view(updated, true))
+		v := s.view(updated, true)
+		if req.Status == store.StatusDone { // by hand: warn, never block
+			if d := s.evidenceCheck(slug); !d.OK() {
+				v.EvidenceWarning = d.Instruction()
+			}
+		}
+		writeJSON(w, 200, v)
 
 	case action == "stack/up" && r.Method == http.MethodPost:
 		var req struct {
