@@ -13,11 +13,45 @@ type MergeSafety struct {
 	// BaseCheck updates a branch whose base moved and waits for green CI
 	// again before merging it. Default true.
 	BaseCheck *bool `json:"baseCheck,omitempty"`
+	// AutoMerge lets an agent merge on its own (`fride merge --auto`) a change
+	// that is neither protected nor drawn for a spot-check. false: an agent
+	// always escalates to the owner. Default true.
+	AutoMerge *bool `json:"autoMerge,omitempty"`
+	// ProtectedPaths are globs ("**" crosses folders) whose change an agent
+	// never merges on its own. Default DefaultProtectedPaths; a list given
+	// here replaces it.
+	ProtectedPaths []string `json:"protectedPaths,omitempty"`
+	// SpotCheck is the share (0 to 1) of otherwise auto-merging changes that
+	// go to the owner anyway. Default 0.2; 0 turns it off.
+	SpotCheck *float64 `json:"spotCheck,omitempty"`
+	// PersonalInfoCheck blocks an agent's merge when the diff, commit
+	// messages or pull request body hold personal data (emails, phone numbers,
+	// home paths, private addresses, tokens, DenyPatterns). Default true.
+	PersonalInfoCheck *bool `json:"personalInfoCheck,omitempty"`
+	// DenyPatterns are extra case-insensitive regular expressions the
+	// personal-info check looks for: people's names, the owner's hostnames.
+	// Kept in config.json so no name is ever in FrIDE's code.
+	DenyPatterns []string `json:"denyPatterns,omitempty"`
 }
+
+// DefaultProtectedPaths always go to the owner: CI/CD, sandbox profiles,
+// anything with secrets, credentials or auth, and migrations.
+var DefaultProtectedPaths = []string{
+	".github/**", "**/*sandbox*", "**/*.sb",
+	"**/*secret*", "**/*credential*", "**/*auth*", "**/.env*",
+	"**/migrations/**", "**/migrate/**",
+}
+
+// DefaultSpotCheck is the share of auto-merging changes the owner sees anyway.
+const DefaultSpotCheck = 0.2
 
 // MergeSafetyFor is the effective switches of one repo.
 type MergeSafetyFor struct {
-	PinnedMerge, BaseCheck bool
+	PinnedMerge, BaseCheck       bool
+	AutoMerge, PersonalInfoCheck bool
+	ProtectedPaths               []string
+	SpotCheck                    float64
+	DenyPatterns                 []string
 }
 
 // MergeSafetyOf resolves the switches of repo: its own, else the top level's,
@@ -38,8 +72,28 @@ func (s *Settings) MergeSafetyOf(repo string) MergeSafetyFor {
 		}
 		return true
 	}
-	return MergeSafetyFor{
-		PinnedMerge: pick(func(m *MergeSafety) *bool { return m.PinnedMerge }),
-		BaseCheck:   pick(func(m *MergeSafety) *bool { return m.BaseCheck }),
+	r := MergeSafetyFor{
+		PinnedMerge:       pick(func(m *MergeSafety) *bool { return m.PinnedMerge }),
+		BaseCheck:         pick(func(m *MergeSafety) *bool { return m.BaseCheck }),
+		AutoMerge:         pick(func(m *MergeSafety) *bool { return m.AutoMerge }),
+		PersonalInfoCheck: pick(func(m *MergeSafety) *bool { return m.PersonalInfoCheck }),
+		ProtectedPaths:    DefaultProtectedPaths,
+		SpotCheck:         DefaultSpotCheck,
 	}
+	spotSet, pathsSet := false, false
+	for _, l := range layers { // the repo's layer comes first and wins
+		if l == nil {
+			continue
+		}
+		if l.SpotCheck != nil && !spotSet {
+			spotSet = true
+			r.SpotCheck = min(max(*l.SpotCheck, 0), 1)
+		}
+		if l.ProtectedPaths != nil && !pathsSet {
+			pathsSet = true
+			r.ProtectedPaths = l.ProtectedPaths
+		}
+		r.DenyPatterns = append(r.DenyPatterns, l.DenyPatterns...)
+	}
+	return r
 }

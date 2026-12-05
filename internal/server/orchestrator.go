@@ -732,6 +732,17 @@ func (s *Server) handleOrchestrator(w http.ResponseWriter, r *http.Request) {
 		// 202: the message is accepted, the answer arrives on the next poll.
 		writeJSON(w, 202, s.orch.Snapshot())
 
+	case action == "escalate" && r.Method == http.MethodPost:
+		// From `fride merge` and the proof: a brake that needs the owner.
+		var req struct{ Task, Text string }
+		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Text) == "" {
+			writeErr(w, 400, fmt.Errorf("task and text, please"))
+			return
+		}
+		s.orch.Escalate(req.Task, req.Text)
+		writeJSON(w, 202, map[string]bool{"ok": true})
+
 	case strings.HasPrefix(action, "attachments/") && r.Method == http.MethodGet:
 		// A screenshot of the chat, for its thumbnail. Only names the
 		// orchestrator gave out resolve, so the URL cannot reach anything else.

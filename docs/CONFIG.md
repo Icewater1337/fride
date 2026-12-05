@@ -138,7 +138,7 @@ backend's compose file.
 | `lessons` | `{ "enabled": true, "briefCap": 12 }`: the learning loop, on unless turned off. See [lessons](#lessons). |
 | `quality` | How often `fride serve` updates the quality record and replays the AI review's eval set. See [quality](#quality). |
 | `pullRequests` | `{ "watch": true, "feedback": true }`: follow the pull requests of task branches, and tell agents what is wrong with theirs. On unless turned off. See [pullRequests](#pullrequests). |
-| `mergeSafety` | `{ "pinnedMerge": true, "baseCheck": true }`: brakes on an agent merging its own pull request. Every switch is on unless turned off; also per repo. See [mergeSafety](#mergesafety). |
+| `mergeSafety` | `{ "pinnedMerge": true, "baseCheck": true, "autoMerge": true, "spotCheck": 0.2, ... }`: brakes on an agent merging its own pull request: pinned commit, base check, risk-routed auto-merge. Every switch is on unless turned off; also per repo. See [mergeSafety](#mergesafety). |
 
 ## repos.&lt;name&gt;
 
@@ -666,7 +666,7 @@ an agent merging on its own; without it a person is merging, and nothing below
 blocks them: it is only warned about on stderr.
 
 ```json
-"mergeSafety": { "pinnedMerge": true, "baseCheck": true }
+"mergeSafety": { "pinnedMerge": true, "baseCheck": true, "autoMerge": true, "spotCheck": 0.2 }
 ```
 
 | field | meaning |
@@ -674,7 +674,22 @@ blocks them: it is only warned about on stderr.
 | `pinnedMerge` | Merge only the commit that was checked: `gh pr merge --match-head-commit <sha>` (`glab mr merge --sha`), so a push that landed after CI was read is refused by the forge. `--sha` names the commit that passed; without it, the head read just now. Default `true`. |
 | `baseCheck` | With `--auto`, when the base moved since (the branch is behind), update the branch (`gh pr update-branch`, `glab mr rebase`) and stop; merge again once CI is green on the new head. By hand it only warns. Default `true`. |
 
-With `--auto`, a pull request whose CI has not passed is refused as well. Each
+With `--auto`, a pull request whose CI has not passed is refused as well, and
+the change goes through the **auto-merge policy**: unless it is clear, the
+agent stops and the owner is told as news (the same place a stopped CI nudge
+is told, so it reaches your messenger); you then merge by hand. A merge by
+hand (no `--auto`) is never blocked by the policy.
+
+| field | meaning |
+|---|---|
+| `autoMerge` | `false`: an agent always escalates. Default `true`. |
+| `protectedPaths` | Globs (`**` crosses folders) that an agent never merges on its own. Default `.github/**`, `**/*sandbox*`, `**/*.sb`, `**/*secret*`, `**/*credential*`, `**/*auth*`, `**/.env*`, `**/migrations/**`, `**/migrate/**`. A list replaces the default. FrIDE's own repo is not on it. |
+| `personalInfoCheck` | Any personal data in the added diff lines, the commit messages or the pull request body blocks the auto-merge: emails (other than noreply and example addresses), phone numbers, WhatsApp ids, absolute home paths (`/Users/<name>`, `/home/<name>`), private and tailnet addresses, tokens and keys. Default `true`. |
+| `denyPatterns` | Extra case-insensitive regular expressions the check looks for: names of people, your machines' hostnames. FrIDE cannot know them, so they live here. A pattern that does not compile blocks too. |
+| `spotCheck` | Share (0 to 1) of changes that would auto-merge and go to the owner anyway. Default `0.2`; `0` is off. The draw comes from the head commit, so asking again about the same commit gets the same answer. |
+
+The check errs towards a finding: a false alarm costs a look, a miss publishes
+the data. What cannot be read (the commit is not in the worktree) escalates. Each
 switch can be set per repo under `repos.<name>.mergeSafety`, which wins over
 the top level.
 

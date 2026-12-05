@@ -14,11 +14,15 @@ import (
 // fake answers `gh pr list` with one open pull request and records the rest.
 type fake struct {
 	list  string
+	paths string
 	calls []string
 }
 
 func (f *fake) run(_ context.Context, _ string, _ []string, name string, args ...string) ([]byte, error) {
 	line := name + " " + strings.Join(args, " ")
+	if strings.HasPrefix(line, "git diff --name-only") {
+		return []byte(f.paths), nil
+	}
 	if strings.HasPrefix(line, "gh pr list") {
 		return []byte(f.list), nil
 	}
@@ -34,7 +38,7 @@ func pr(sha, state string) string {
 		`{"__typename":"CheckRun","name":"t","status":"COMPLETED","conclusion":"SUCCESS"}]}]`, sha, state)
 }
 
-var on = settings.MergeSafetyFor{PinnedMerge: true, BaseCheck: true}
+var on = (*settings.Settings)(nil).MergeSafetyOf("x")
 
 func merge(f *fake, o Options) (Outcome, error) {
 	return Merge(context.Background(), forge.Client{Run: f.run}, forge.Target{Kind: forge.GitHub, Branch: "b"}, o)
@@ -42,7 +46,7 @@ func merge(f *fake, o Options) (Outcome, error) {
 
 func TestMergePinsTheCheckedCommit(t *testing.T) {
 	f := &fake{list: pr("abc123", "CLEAN")}
-	out, err := merge(f, Options{MergeSafetyFor: on, Auto: true})
+	out, err := merge(f, Options{MergeSafetyFor: on, Rand: never, Auto: true})
 	if err != nil || !out.Merged {
 		t.Fatalf("%v %+v", err, out)
 	}
@@ -59,7 +63,7 @@ func TestMergePinsTheCheckedCommit(t *testing.T) {
 
 func TestMergeRefusesAMovedHead(t *testing.T) {
 	f := &fake{list: pr("new", "CLEAN")}
-	_, err := merge(f, Options{MergeSafetyFor: on, Auto: true, Sha: "old"})
+	_, err := merge(f, Options{MergeSafetyFor: on, Rand: never, Auto: true, Sha: "old"})
 	if !errors.Is(err, ErrNotReady) || len(f.calls) != 0 {
 		t.Fatalf("%v %v", err, f.calls)
 	}
@@ -67,7 +71,7 @@ func TestMergeRefusesAMovedHead(t *testing.T) {
 
 func TestMergeUpdatesABehindBranchAndWaits(t *testing.T) {
 	f := &fake{list: pr("abc", "BEHIND")}
-	out, err := merge(f, Options{MergeSafetyFor: on, Auto: true})
+	out, err := merge(f, Options{MergeSafetyFor: on, Rand: never, Auto: true})
 	if err != nil || !out.Updated || out.Merged || len(f.calls) != 1 || f.calls[0] != "gh pr update-branch 7" {
 		t.Fatalf("%v %+v %v", err, out, f.calls)
 	}
@@ -84,7 +88,7 @@ func TestMergeByHandOnlyWarns(t *testing.T) {
 
 func TestMergeAutoNeedsGreenCI(t *testing.T) {
 	f := &fake{list: strings.Replace(pr("abc", "CLEAN"), "SUCCESS", "FAILURE", 1)}
-	if _, err := merge(f, Options{MergeSafetyFor: on, Auto: true}); !errors.Is(err, ErrNotReady) {
+	if _, err := merge(f, Options{MergeSafetyFor: on, Rand: never, Auto: true}); !errors.Is(err, ErrNotReady) {
 		t.Fatalf("%v", err)
 	}
 }
@@ -96,5 +100,28 @@ func TestGitLabCommands(t *testing.T) {
 	}
 	if got := strings.Join(updateCmd(g, 3), " "); got != "glab mr rebase 3" {
 		t.Fatal(got)
+	}
+}
+
+func TestMergeAutoEscalatesAProtectedPath(t *testing.T) {
+	f := &fake{list: pr("abc", "CLEAN"), paths: ".github/workflows/ci.yml\n"}
+	_, err := merge(f, Options{MergeSafetyFor: on, Rand: never, Auto: true})
+	if !errors.Is(err, ErrNeedsOwner) || len(f.calls) != 0 {
+		t.Fatalf("%v %v", err, f.calls)
+	}
+	// By hand the same change merges: the policy never blocks a person.
+	if out, err := merge(f, Options{MergeSafetyFor: on}); err != nil || !out.Merged {
+		t.Fatalf("%v %+v", err, out)
+	}
+}
+
+func TestMergeAutoSpotCheckIsDeterministicPerCommit(t *testing.T) {
+	f := &fake{list: pr("abc", "CLEAN")}
+	a, b := Options{MergeSafetyFor: on, Auto: true}.rand("abc")(), Options{}.rand("abc")()
+	if a != b {
+		t.Fatal("same commit, different draw")
+	}
+	if _, err := merge(f, Options{MergeSafetyFor: on, Rand: always, Auto: true}); !errors.Is(err, ErrNeedsOwner) {
+		t.Fatalf("%v", err)
 	}
 }
