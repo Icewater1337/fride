@@ -79,6 +79,8 @@ type Settings struct {
 	Review *Review `json:"review,omitempty"`
 	// MergeSafety brakes merging by an agent (mergesafety.go).
 	MergeSafety *MergeSafety `json:"mergeSafety,omitempty"`
+	// Lessons is the learning loop: what finished tasks taught, for new agents.
+	Lessons *Lessons `json:"lessons,omitempty"`
 	// Quality schedules the outcome record and the eval replay (REVIEW.md).
 	Quality *Quality `json:"quality,omitempty"`
 	// Panels configures the tabs the orchestrator builds in the web UI.
