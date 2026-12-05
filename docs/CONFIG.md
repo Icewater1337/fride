@@ -707,3 +707,7 @@ fridolin's own repository (Icewater1337/fridolin) is proven by GitHub CI, becaus
 ```json
 "repos": { "fridolin": { "proof": "ci", "agentMerge": true } }
 ```
+
+### Conflicts with the base
+
+For every repository, `proof` or not: when a pull request conflicts with its base or is behind it, the workspace guide tells the agent to merge the base in, resolve the conflicts itself keeping both sides' intent, re-run the tests, push and wait for green CI, without asking the owner. It asks only when a resolution would drop someone else's change or needs a product decision.
