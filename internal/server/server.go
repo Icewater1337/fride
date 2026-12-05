@@ -167,6 +167,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/env", s.handleEnv)
 	mux.HandleFunc("/api/mem", s.handleMem)
 	mux.HandleFunc("/api/review/queue", s.handleReviewQueue)
+	mux.HandleFunc("/api/lessons", s.handleLessons)              // the learning loop: lessons.go
 	mux.HandleFunc("/api/quality", s.handleQuality)              // the quality record: quality.go
 	mux.HandleFunc("/api/quality/", s.handleQuality)             // refresh, incidents, evals
 	mux.HandleFunc("/api/git/identities", s.handleGitIdentities) // no tokens, only has_token
@@ -1431,6 +1432,9 @@ func (s *Server) setStatus(slug string, status store.Status) (*store.Task, error
 	} else {
 		log.Printf("task %s: rationale written to %s", slug, path)
 	}
+	// The retro reads the record, so it runs after the rationale and before
+	// anything is torn down; in the background, as it asks a model.
+	go s.retro(updated)
 	// Publishing talks to the ledger's server, so it runs in the background:
 	// closing a task must not wait on a network round trip.
 	if journal.PublishOnDone(s.cfg) {

@@ -1,10 +1,13 @@
 package workspace
 
 import (
+	"github.com/Icewater1337/fride/internal/lessons"
+	"github.com/Icewater1337/fride/internal/settings"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Icewater1337/fride/internal/config"
 )
@@ -82,5 +85,54 @@ func TestWriteGuideTellsTheAgentToRecordFollowups(t *testing.T) {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("guide lacks %q", want)
 		}
+	}
+}
+
+func TestWriteGuideCarriesOnlyTheLessonsThatApplyAndCapsThem(t *testing.T) {
+	cfg := &config.Config{WorkspaceRoot: t.TempDir(), StateDir: t.TempDir(), Settings: &settings.Settings{}}
+	cfg.Settings.Lessons = &settings.Lessons{BriefCap: 2}
+	os.MkdirAll(cfg.RepoDir("t1", "api"), 0o755)
+	os.MkdirAll(filepath.Join(cfg.RepoDir("t1", "api"), "db"), 0o755)
+	dir := lessons.Dir(cfg.StateDir)
+	at := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+	rec := func(p lessons.Proposal, tasks ...string) {
+		for _, task := range tasks {
+			if _, _, _, err := lessons.Record(dir, p, task, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	rec(lessons.Proposal{Text: "RULE-ONCE", Repo: "api"}, "a")
+	rec(lessons.Proposal{Text: "RULE-TWICE", Repo: "api"}, "a", "b")
+	rec(lessons.Proposal{Text: "RULE-DB", Repo: "api", Area: "db"}, "a", "b", "c")
+	rec(lessons.Proposal{Text: "RULE-NO-DIR", Repo: "api", Area: "missing"}, "a", "b", "c", "d")
+	rec(lessons.Proposal{Text: "RULE-OTHER-REPO", Repo: "web"}, "a", "b", "c", "d")
+	rec(lessons.Proposal{Text: "RULE-REVIEWER", Repo: "api", Role: "reviewer"}, "a", "b", "c", "d")
+
+	write := func() string {
+		if err := WriteGuide(cfg, "t1", []string{"api"}, "claude", "feat/x"); err != nil {
+			t.Fatal(err)
+		}
+		b, _ := os.ReadFile(filepath.Join(cfg.WorkspaceDir("t1"), "CLAUDE.md"))
+		return string(b)
+	}
+	g := write()
+	if !strings.Contains(g, "RULE-DB") || !strings.Contains(g, "RULE-TWICE") {
+		t.Errorf("the two most repeated that apply belong in the brief:\n%s", g)
+	}
+	for _, no := range []string{"RULE-ONCE", "RULE-NO-DIR", "RULE-OTHER-REPO", "RULE-REVIEWER"} {
+		if strings.Contains(g, no) {
+			t.Errorf("%s does not apply or is over the cap", no)
+		}
+	}
+	cfg.Settings.Lessons = &settings.Lessons{Enabled: new(bool)}
+	if g := write(); strings.Contains(g, "Lessons from earlier tasks") {
+		t.Error("lessons.enabled=false must leave the brief alone")
+	}
+	// A broken file costs the section, not the workspace.
+	cfg.Settings.Lessons = nil
+	os.WriteFile(lessons.File(dir), []byte("{oops"), 0o644)
+	if g := write(); !strings.Contains(g, stackHeading) {
+		t.Error("the guide must still be written")
 	}
 }
