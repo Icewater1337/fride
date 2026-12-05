@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Icewater1337/fride/internal/config"
+	"github.com/Icewater1337/fride/internal/settings"
 )
 
 func TestTheGuideSendsPullRequestsThroughThePRSkill(t *testing.T) {
@@ -89,4 +90,24 @@ func readGuide(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+func TestGuideSaysPerRepoWhereCIIsTheProof(t *testing.T) {
+	cfg := &config.Config{WorkspaceRoot: t.TempDir(), Settings: &settings.Settings{Repos: map[string]*settings.Repo{
+		"fridolin": {Proof: "ci", AgentMerge: true}, "other": {Proof: "ci"}, "plain": {}}}}
+	if err := os.MkdirAll(cfg.WorkspaceDir("t1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteGuide(cfg, "t1", []string{"fridolin"}, "claude", "feat/x"); err != nil {
+		t.Fatal(err)
+	}
+	got := readGuide(t, filepath.Join(cfg.WorkspaceDir("t1"), "CLAUDE.md"))
+	for _, want := range []string{"**fridolin: CI is the proof.**", "gh pr merge --merge --delete-branch", "**other: CI is the proof.**", "Leave ready and merge to the owner"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("guide lacks %q", want)
+		}
+	}
+	if strings.Contains(got, "plain: CI") {
+		t.Error("a repo on the default local proof must not be mentioned")
+	}
 }

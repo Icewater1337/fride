@@ -53,6 +53,11 @@ request.
 
 Never open a pull request with `gh` or `glab` yourself.
 
+Exception: a repository the workspace guide marks "CI is the proof" (config
+`repos.<name>.proof: "ci"`). `fride pr` then skips the local build and tests
+and opens a draft; watch CI until green, fix failures, and ready or merge
+only as the guide says for that repository (`agentMerge`).
+
 ## 3. Report
 
 For each repository: the pull request's link and what is left for the user.
