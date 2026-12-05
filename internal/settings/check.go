@@ -177,6 +177,10 @@ func (s *Settings) Check() []Problem {
 		out = append(out, r.check()...)
 	}
 
+	if l := s.Lessons; l != nil {
+		out = append(out, l.check()...)
+	}
+
 	for i, r := range s.Requirements {
 		where := fmt.Sprintf("requirements[%d]", i)
 		if r.Name == "" {

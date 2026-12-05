@@ -77,6 +77,8 @@ type Settings struct {
 	PullRequests *PullRequests `json:"pullRequests,omitempty"`
 	// Review tunes the AI review pass and caps review rounds (REVIEW.md).
 	Review *Review `json:"review,omitempty"`
+	// Lessons is the learning loop: what finished tasks taught, for new agents.
+	Lessons *Lessons `json:"lessons,omitempty"`
 	// Quality schedules the outcome record and the eval replay (REVIEW.md).
 	Quality *Quality `json:"quality,omitempty"`
 	// Panels configures the tabs the orchestrator builds in the web UI.
