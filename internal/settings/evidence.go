@@ -21,5 +21,5 @@ func (s *Settings) EvidenceEnabled() bool {
 // EvidenceWeakenedTests is evidence.weakenedTests with its default, true,
 // applied; it does nothing while the evidence check is off.
 func (s *Settings) EvidenceWeakenedTests() bool {
-	return s.EvidenceEnabled() && (s.Evidence == nil || s.Evidence.WeakenedTests == nil || *s.Evidence.WeakenedTests)
+	return s.EvidenceEnabled() && (s == nil || s.Evidence == nil || s.Evidence.WeakenedTests == nil || *s.Evidence.WeakenedTests)
 }
