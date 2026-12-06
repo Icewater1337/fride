@@ -264,7 +264,8 @@ func githubCI(checks []ghCheck) (state string, pending bool, failed []Check) {
 			switch c.State {
 			case "FAILURE", "ERROR":
 				failed = append(failed, Check{Name: c.Context, URL: c.TargetURL})
-			case "PENDING":
+			case "PENDING", "EXPECTED":
+				// EXPECTED: a required status that has not reported yet.
 				pending = true
 			}
 			continue
@@ -273,8 +274,11 @@ func githubCI(checks []ghCheck) (state string, pending bool, failed []Check) {
 			pending = true
 			continue
 		}
+		// An allowlist: a run that was cancelled or went stale never finished
+		// testing the change, so it fails (and the CI nudge reruns it).
 		switch c.Conclusion {
-		case "FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED":
+		case "SUCCESS", "NEUTRAL", "SKIPPED":
+		default:
 			name := c.Name
 			if c.WorkflowName != "" && c.WorkflowName != c.Name {
 				name = c.WorkflowName + " / " + c.Name
