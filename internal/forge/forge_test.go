@@ -127,14 +127,15 @@ func TestGitHubLookup(t *testing.T) {
 	if pr.Number != 7 || pr.State != Open || pr.HeadSHA != "abc123" || pr.Author != "dev" {
 		t.Fatalf("picked %+v, want the open #7", pr)
 	}
-	if pr.CI != CIFailed || pr.Pending || len(pr.Failed) != 2 {
+	// The cancelled lint run counts as failed (#293).
+	if pr.CI != CIFailed || pr.Pending || len(pr.Failed) != 3 || pr.Failed[0].Name != "CI / lint" {
 		t.Fatalf("CI %q pending %v failed %+v", pr.CI, pr.Pending, pr.Failed)
 	}
-	if pr.Failed[0].Name != "CI / test" || pr.Failed[0].Log != "go test ./...\n--- FAIL: TestLogin\n##[error]Process completed with exit code 1." {
-		t.Errorf("check 0 = %+v", pr.Failed[0])
-	}
-	if pr.Failed[1].Name != "ci/external" || pr.Failed[1].Log != "" {
+	if pr.Failed[1].Name != "CI / test" || pr.Failed[1].Log != "go test ./...\n--- FAIL: TestLogin\n##[error]Process completed with exit code 1." {
 		t.Errorf("check 1 = %+v", pr.Failed[1])
+	}
+	if pr.Failed[2].Name != "ci/external" || pr.Failed[2].Log != "" {
+		t.Errorf("check 2 = %+v", pr.Failed[2])
 	}
 	if pr.Mergeable != Conflicting || pr.Parent != "" {
 		t.Errorf("mergeable %q parent %q", pr.Mergeable, pr.Parent)
@@ -176,7 +177,7 @@ func TestGitHubLookup(t *testing.T) {
 	if f.count("logs") != 1 || f.count("graphql") != 1 {
 		t.Fatalf("calls %q: the log or threads were fetched again", f.calls)
 	}
-	if pr2.Failed[0].Log == "" || len(pr2.Threads) != 1 {
+	if pr2.Failed[1].Log == "" || len(pr2.Threads) != 1 {
 		t.Fatalf("lost what was known: %+v", pr2)
 	}
 }
@@ -343,6 +344,29 @@ func TestGitHubPending(t *testing.T) {
 	}
 	if state, _, _ := githubCI(nil); state != "" {
 		t.Fatalf("no checks read as %q", state)
+	}
+}
+
+// Only SUCCESS, NEUTRAL and SKIPPED pass: a run that was cancelled or went
+// stale never finished testing the change (#293).
+func TestGitHubUnfinishedRunIsNotPassed(t *testing.T) {
+	for _, concl := range []string{"CANCELLED", "STALE", "FAILURE", ""} {
+		state, pending, failed := githubCI([]ghCheck{{Name: "t", Status: "COMPLETED", Conclusion: concl}})
+		if state != CIFailed || pending || len(failed) != 1 {
+			t.Errorf("%q: %q %v %v", concl, state, pending, failed)
+		}
+	}
+	for _, concl := range []string{"SUCCESS", "NEUTRAL", "SKIPPED"} {
+		if state, _, _ := githubCI([]ghCheck{{Name: "t", Status: "COMPLETED", Conclusion: concl}}); state != CIPassed {
+			t.Errorf("%q: %q", concl, state)
+		}
+	}
+	// A required status that never reported is still to come, not passed.
+	if state, pending, _ := githubCI([]ghCheck{{Type: "StatusContext", Context: "r", State: "EXPECTED"}}); state != CIPending || !pending {
+		t.Errorf("expected status: %q %v", state, pending)
+	}
+	if pr := (glMR{State: "opened", HeadPipeline: &glPipe{Status: "canceled"}}).pr(); pr.CI != CIFailed {
+		t.Errorf("canceled pipeline: %+v", pr)
 	}
 }
 

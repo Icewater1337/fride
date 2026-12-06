@@ -309,7 +309,7 @@ func (m glMR) pr() *PR {
 	}
 	if p := m.HeadPipeline; p != nil {
 		switch p.Status {
-		case "failed":
+		case "failed", "canceled":
 			pr.CI = CIFailed
 		case "success":
 			pr.CI = CIPassed
