@@ -15,6 +15,7 @@ import (
 type fake struct {
 	list  string
 	paths string
+	diff  string
 	calls []string
 }
 
@@ -22,6 +23,9 @@ func (f *fake) run(_ context.Context, _ string, _ []string, name string, args ..
 	line := name + " " + strings.Join(args, " ")
 	if strings.HasPrefix(line, "git diff --name-only") {
 		return []byte(f.paths), nil
+	}
+	if strings.HasPrefix(line, "git diff -U0") {
+		return []byte(f.diff), nil
 	}
 	if strings.HasPrefix(line, "gh pr list") {
 		return []byte(f.list), nil
@@ -90,6 +94,26 @@ func TestMergeAutoNeedsGreenCI(t *testing.T) {
 	f := &fake{list: strings.Replace(pr("abc", "CLEAN"), "SUCCESS", "FAILURE", 1)}
 	if _, err := merge(f, Options{MergeSafetyFor: on, Rand: never, Auto: true}); !errors.Is(err, ErrNotReady) {
 		t.Fatalf("%v", err)
+	}
+}
+
+// A cancelled run never finished testing the change, so an agent may not merge it (#293).
+func TestMergeAutoRefusesCancelledCI(t *testing.T) {
+	f := &fake{list: strings.Replace(pr("abc", "CLEAN"), "SUCCESS", "CANCELLED", 1)}
+	if _, err := merge(f, Options{MergeSafetyFor: on, Rand: never, Auto: true}); !errors.Is(err, ErrNotReady) || len(f.calls) != 0 {
+		t.Fatalf("%v %v", err, f.calls)
+	}
+}
+
+// The diff's own '+' must not become the '+' of a phone number (#296).
+func TestMergeAutoScansAddedContentWithoutDiffMarker(t *testing.T) {
+	f := &fake{list: pr("abc", "CLEAN"), diff: "+++ b/data.csv\n+2026-12-06,ok\n"}
+	if out, err := merge(f, Options{MergeSafetyFor: on, Rand: never, Auto: true}); err != nil || !out.Merged {
+		t.Fatalf("date-led line: %v %+v", err, out)
+	}
+	f = &fake{list: pr("abc", "CLEAN"), diff: "+++ b/x.txt\n+call +49 170 1234567\n"}
+	if _, err := merge(f, Options{MergeSafetyFor: on, Rand: never, Auto: true}); !errors.Is(err, ErrNeedsOwner) {
+		t.Fatalf("real number: %v", err)
 	}
 }
 

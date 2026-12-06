@@ -197,7 +197,7 @@ func readChange(ctx context.Context, c forge.Client, t forge.Target, pr *forge.P
 	var added []string
 	for _, l := range strings.Split(diff, "\n") {
 		if strings.HasPrefix(l, "+") && !strings.HasPrefix(l, "+++") {
-			added = append(added, l)
+			added = append(added, l[1:]) // the diff's '+' would read as a phone number's
 		}
 	}
 	ch.Added = strings.Join(added, "\n")
