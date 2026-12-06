@@ -6,8 +6,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Icewater1337/fride/internal/journal"
+	"github.com/Icewater1337/fride/internal/review"
 	"github.com/Icewater1337/fride/internal/settings"
 	"github.com/Icewater1337/fride/internal/store"
 )
@@ -90,5 +92,48 @@ func TestEvidenceBeforeDone(t *testing.T) {
 	s.cfg.Settings.Evidence = &settings.Evidence{Enabled: new(bool)}
 	if err := host.SetStatus("foo", "done"); err != nil {
 		t.Fatalf("evidence.enabled=false: %v", err)
+	}
+}
+
+// A `check` claim stands on a green proof only while that proof still
+// describes the task's trees: a commit after it makes it stale (#294).
+func TestEvidenceCheckNeedsCurrentProof(t *testing.T) {
+	s, _, _ := testServer(t)
+	h := s.guard(s.Routes())
+	if w := do(t, h, "POST", "/api/tasks", `{"name":"foo","agent":"claude","repos":[{"name":"api","baseRef":"main"}]}`); w.Code != 201 {
+		t.Fatalf("create: %d %s", w.Code, w.Body)
+	}
+	wt := s.cfg.RepoDir("foo", "api")
+	commit := func(name string) {
+		t.Helper()
+		os.WriteFile(filepath.Join(wt, name), []byte("package api\n"), 0o644)
+		for _, args := range [][]string{{"add", "-A"}, {"commit", "-qm", name}} {
+			cmd := exec.Command("git", args...)
+			cmd.Dir = wt
+			cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+		}
+	}
+	commit("widget.go")
+	yes := true
+	s.cfg.Settings.Review = &settings.Review{TabDisabled: &yes}
+	note(t, s, journal.KindPlan, "- add the widget")
+	note(t, s, journal.KindNote, "evidence P1: check")
+
+	tree, err := review.WorkTree(wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := review.SaveProof(s.cfg, "foo", review.Proof{Taken: time.Now(), OK: true, Repos: []review.ProofRepo{{Repo: "api", Tree: tree}}}); err != nil {
+		t.Fatal(err)
+	}
+	if d := s.evidenceCheck("foo"); !d.OK() {
+		t.Fatalf("a proof of the current tree holds: %s", d.Instruction())
+	}
+	commit("more.go")
+	if d := s.evidenceCheck("foo"); d.OK() {
+		t.Fatal("a proof taken before a later commit is stale, not evidence")
 	}
 }

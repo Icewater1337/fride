@@ -16,7 +16,14 @@ func (s *Server) evidenceCheck(slug string) review.DoneCheck {
 		return review.DoneCheck{}
 	}
 	entries, _ := journal.Read(s.cfg, slug)
-	return review.CheckEvidence(s.cfg, slug, entries, s.changes(t), review.LoadProof(s.cfg, slug).OK)
+	// A green proof is evidence only while it still describes the task's trees
+	// as they are now; with no repository to compare it with, it is not.
+	var targets []review.Target
+	for _, sp := range s.repoSpecs(t) {
+		targets = append(targets, review.Target{RepoSpec: sp})
+	}
+	holds := len(targets) > 0 && review.LoadProof(s.cfg, slug).Holds(targets)
+	return review.CheckEvidence(s.cfg, slug, entries, s.changes(t), holds)
 }
 
 // evidenceGate is for an agent's move to Done (the orchestrator, the
