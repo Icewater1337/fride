@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/Icewater1337/fride/internal/config"
 	"github.com/Icewater1337/fride/internal/review"
+	"github.com/Icewater1337/fride/internal/settings"
 )
 
 func failedProof(out string) review.Proof {
@@ -33,5 +35,62 @@ func TestBrakeProofSameFailureTwice(t *testing.T) {
 	brakeProof(cfg, "t1", review.Proof{OK: true})
 	if _, err := os.Stat(filepath.Join(cfg.StateDir, "merge-safety", "t1.json")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// brakeOutput runs the proofs through brakeProof and returns what it printed.
+func brakeOutput(t *testing.T, cfg *config.Config, proofs ...review.Proof) string {
+	t.Helper()
+	r, w, _ := os.Pipe()
+	old := os.Stderr
+	os.Stderr = w
+	for _, p := range proofs {
+		brakeProof(cfg, "t1", p)
+	}
+	w.Close()
+	os.Stderr = old
+	b, _ := io.ReadAll(r)
+	return string(b)
+}
+
+func repoErr(repo, err string) review.Proof {
+	return review.Proof{Repos: []review.ProofRepo{{Repo: repo, Err: err}}}
+}
+
+// Two different repo-level errors are two failures, not the same one twice
+// (#295).
+func TestBrakeProofDifferentRepoErrors(t *testing.T) {
+	cfg := &config.Config{StateDir: t.TempDir()}
+	if out := brakeOutput(t, cfg, repoErr("r", "no build or test command"), repoErr("r", "the commands changed the working tree")); strings.Contains(out, "NOT CONVERGING") {
+		t.Fatalf("different errors tripped the brake: %q", out)
+	}
+}
+
+// The same repo-level error twice still trips it.
+func TestBrakeProofSameRepoErrorTwice(t *testing.T) {
+	cfg := &config.Config{StateDir: t.TempDir()}
+	if out := brakeOutput(t, cfg, repoErr("r", "no build or test command"), repoErr("r", "no build or test command")); !strings.Contains(out, "NOT CONVERGING") {
+		t.Fatalf("stderr: %q", out)
+	}
+}
+
+// A proof with nothing to prove is not a failure (#295).
+func TestBrakeProofNothingToProve(t *testing.T) {
+	cfg := &config.Config{StateDir: t.TempDir()}
+	none := review.Proof{Err: "no repository of this task has changed: there is nothing to prove"}
+	if out := brakeOutput(t, cfg, none, none); strings.Contains(out, "NOT CONVERGING") {
+		t.Fatalf("nothing to prove tripped the brake: %q", out)
+	}
+}
+
+// A repo's own stallBrake: false applies when its only failure is a repo
+// error (#295).
+func TestBrakeProofRepoErrorUsesRepoSetting(t *testing.T) {
+	off := false
+	cfg := &config.Config{StateDir: t.TempDir(), Settings: &settings.Settings{
+		Repos: map[string]*settings.Repo{"r": {MergeSafety: &settings.MergeSafety{StallBrake: &off}}},
+	}}
+	if out := brakeOutput(t, cfg, repoErr("r", "no build or test command"), repoErr("r", "no build or test command")); strings.Contains(out, "NOT CONVERGING") {
+		t.Fatalf("stallBrake: false was ignored: %q", out)
 	}
 }

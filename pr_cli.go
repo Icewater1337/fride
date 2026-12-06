@@ -149,16 +149,22 @@ func brakeProof(cfg *config.Config, slug string, p review.Proof) {
 		l.Success()
 		return
 	}
-	repo, parts := "", []string{p.Err}
+	repo, failed, parts := "", false, []string{p.Err}
 	for _, r := range p.Repos {
+		if r.Err != "" {
+			parts = append(parts, r.Repo, r.Err)
+		}
 		for _, c := range r.Checks {
 			if !c.OK {
-				if repo == "" {
-					repo = r.Repo
-				}
 				parts = append(parts, r.Repo, c.Kind, c.Part, c.Command, tailLines(c.Output, 20))
 			}
 		}
+		if len(parts) > 1 && !failed {
+			repo, failed = r.Repo, true // the first failing repo's settings apply
+		}
+	}
+	if !failed {
+		return // nothing to prove: no repo failed, so there is nothing to count
 	}
 	b := cfg.Settings.MergeSafetyOf(repo)
 	if !b.StallBrake {
