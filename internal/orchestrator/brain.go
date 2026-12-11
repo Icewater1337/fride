@@ -16,7 +16,8 @@ import (
 // The orchestrator thinks in a headless Claude Code session, and the split
 // between what it may READ and what it may DO is the whole design.
 //
-// It can read: Read, Grep and Glob, run from the workspaces root, so it can
+// It can read: Read, Grep and Glob, run from the workspaces root (and the
+// panels, attachments and journal folders beside it), so it can
 // open the file an agent is asking about and answer from the actual code
 // instead of guessing from a paraphrase. A supervisor that cannot look at
 // anything can only relay questions, which is most of the way back to doing it
@@ -235,10 +236,16 @@ worktree's git data lives outside the workspaces, so Read cannot open it, and
 there is no need to ask a task's agent to run git status for you.
 
 Two rules about reading. Always start from a path you were given; the state
-below lists every task and its repositories, so you never need to search for
-them. And never glob broadly (no "*" or "**" at the root) — these are full
-checkouts and it will simply time out. Grep with a directory scoped to one
-workspace, or read a named file.
+below lists every task, finished ones by name under FINISHED TASKS, so you
+never need to search for them. And never glob broadly (no "*" or "**" at the
+root) — these are full checkouts and it will simply time out. Grep with a
+directory scoped to one workspace, or read a named file.
+
+To find past work by what it was about ("the workspace we had for X"), Grep
+the JOURNAL folder named in the state, case-insensitive, for the topic and
+its synonyms: it holds every task's plan, decisions and notes, done ones
+included, and answers at once. A task's name rarely says everything it was
+about. Name the tasks you find with what their journal says they did.
 
 You have no shell and cannot write anything. Everything that changes the
 machine goes through the actions below, which is what keeps it reviewable.
@@ -449,7 +456,8 @@ Rules for what you say:
 type brain struct {
 	bin string
 	dir string
-	// addDirs are read-only folders beyond dir: the panels' sources.
+	// addDirs are read-only folders beyond dir: the panels' sources, the
+	// chat's screenshots and the tasks' journals.
 	addDirs []string
 }
 

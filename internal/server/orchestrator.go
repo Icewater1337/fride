@@ -98,6 +98,20 @@ func (h orchHost) Tasks() []orchestrator.TaskInfo {
 	return out
 }
 
+func (h orchHost) Finished() []orchestrator.TaskInfo {
+	tasks, err := h.s.st.List()
+	if err != nil {
+		return nil
+	}
+	var out []orchestrator.TaskInfo
+	for _, t := range tasks {
+		if t.Status == store.StatusDone {
+			out = append(out, orchestrator.TaskInfo{Slug: t.Slug, Name: t.Name, Status: string(t.Status)})
+		}
+	}
+	return out
+}
+
 func (h orchHost) CreateTask(n orchestrator.NewTask) (orchestrator.TaskInfo, error) {
 	if !agent.Valid(n.Agent) {
 		return orchestrator.TaskInfo{}, fmt.Errorf("unknown agent %q", n.Agent)

@@ -66,6 +66,10 @@ func (f *fakeHost) Tasks() []TaskInfo {
 	return []TaskInfo{{Slug: "t1", Name: "T1", Status: "in_progress", Agent: "claude"}}
 }
 
+func (f *fakeHost) Finished() []TaskInfo {
+	return []TaskInfo{{Slug: "old-pdf-forms", Name: "Printable forms", Status: "done"}}
+}
+
 func (f *fakeHost) CreateTask(n NewTask) (TaskInfo, error) {
 	if f.onCreate != nil {
 		f.onCreate()
