@@ -352,7 +352,8 @@ entirely; that is shown in amber. Resuming conversations and token usage read
 Claude Code's own transcripts.
 
 The orchestrator is a headless Claude Code session with **no** shell and no
-write tools. It reads the workspaces (Read, Grep, Glob) and acts only through
+write tools. It reads the workspaces and the tasks' journals (Read, Grep,
+Glob), so it can find finished work by what it was about, and acts only through
 a closed set of actions (create a task, send one line to an agent, start a
 stack…) that FrIDE validates, rate-limits and logs in the chat. In Orchestrate mode it
 supervises every task in progress, and moves tasks to open or done itself;

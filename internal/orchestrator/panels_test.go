@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"encoding/json"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -116,5 +117,23 @@ func TestModelForPanelTurns(t *testing.T) {
 		if got := o.modelFor(text); got != want {
 			t.Errorf("modelFor(%q) = %q, want %q", text, got, want)
 		}
+	}
+}
+
+// Past work is findable: a turn somebody asked for names the done tasks and
+// every turn names the journal folder, which the brain may read. A scheduled
+// look leaves the done tasks out, as nothing there is to be supervised.
+func TestPromptPointsAtPastWork(t *testing.T) {
+	o := newTestOrch(t, newFakeHost())
+	in := o.prompt("THE USER SAYS:\nwhere was that forms task?\n\n", nil)
+	if !strings.Contains(in, "FINISHED TASKS") || !strings.Contains(in, "old-pdf-forms (Printable forms)") {
+		t.Fatalf("asked turn does not list done tasks:\n%s", in)
+	}
+	if !strings.Contains(in, "JOURNAL") || !strings.Contains(in, o.journalDir) ||
+		!slices.Contains(o.brain.addDirs, o.journalDir) {
+		t.Fatalf("journal %q not named or not readable:\n%s", o.journalDir, in)
+	}
+	if strings.Contains(o.prompt("", nil), "old-pdf-forms") {
+		t.Fatal("a scheduled look lists done tasks")
 	}
 }

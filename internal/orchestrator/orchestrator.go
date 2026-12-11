@@ -15,6 +15,7 @@ import (
 
 	"github.com/Icewater1337/fride/internal/agent"
 	"github.com/Icewater1337/fride/internal/atomicfile"
+	"github.com/Icewater1337/fride/internal/journal"
 	"github.com/Icewater1337/fride/internal/panels"
 	"github.com/Icewater1337/fride/internal/settings"
 )
@@ -167,6 +168,9 @@ type Orchestrator struct {
 	panels *panels.Store
 	// attachDir holds the screenshots attached to the chat (attachments.go).
 	attachDir string
+	// journalDir is every task's journal (journal.Root), which the brain may
+	// read: it is how past work is found by what it was about.
+	journalDir string
 
 	// thinking is held for the whole of a brain turn, and is what stops the
 	// monitor from starting a second one underneath the first.
@@ -205,13 +209,14 @@ func New(stateDir, workspaceRoot, claudeBin string, host Host) *Orchestrator {
 		path: filepath.Join(stateDir, "orchestrator.json"),
 		host: host,
 		brain: &brain{bin: claudeBin, dir: workspaceRoot,
-			addDirs: []string{filepath.Join(stateDir, "panels"), AttachmentsDir(stateDir)}},
-		panels:    panels.New(filepath.Join(stateDir, "panels")),
-		attachDir: AttachmentsDir(stateDir),
-		mem:       memory{tasks: map[string]taskState{}},
-		wake:      make(chan struct{}, 1),
-		notes:     make(chan Note, 64),
-		stop:      make(chan struct{}),
+			addDirs: []string{filepath.Join(stateDir, "panels"), AttachmentsDir(stateDir), journal.Root(stateDir)}},
+		panels:     panels.New(filepath.Join(stateDir, "panels")),
+		attachDir:  AttachmentsDir(stateDir),
+		journalDir: journal.Root(stateDir),
+		mem:        memory{tasks: map[string]taskState{}},
+		wake:       make(chan struct{}, 1),
+		notes:      make(chan Note, 64),
+		stop:       make(chan struct{}),
 	}
 	o.st = state{Mode: ModeChat, Autonomy: AutonomyAuto, Cursors: map[string]string{}}
 	o.load()

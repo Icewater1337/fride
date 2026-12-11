@@ -206,6 +206,9 @@ type Host interface {
 	// GitIdentities are the identities a new task can be created with.
 	GitIdentities() []GitIdentity
 	Tasks() []TaskInfo
+	// Finished are the done tasks Tasks leaves out, by slug and name only:
+	// enough to find past work the user asks about, too little to supervise.
+	Finished() []TaskInfo
 	CreateTask(NewTask) (TaskInfo, error)
 	SetStatus(slug, status string) error
 	StackUp(slug string) error

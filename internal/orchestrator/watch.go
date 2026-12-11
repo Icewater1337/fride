@@ -295,6 +295,25 @@ func (o *Orchestrator) prompt(lead string, obs []Observation) string {
 	if lead != "" && len(tasks) > maxGitTasks {
 		b.WriteString(fmt.Sprintf("  (git state shown for %d of the %d tasks)\n", maxGitTasks, len(tasks)))
 	}
+	// Done tasks are kept off TASKS so nobody supervises them, but "find the
+	// workspace we had for X" is about exactly those. A turn somebody asked
+	// for gets their names, and every turn the journal that says what each
+	// was about: the workspaces are full checkouts, too big to search.
+	if lead != "" {
+		if done := o.host.Finished(); len(done) > 0 {
+			names := make([]string, len(done))
+			for i, t := range done {
+				names[i] = t.Slug
+				if t.Name != "" && t.Name != t.Slug {
+					names[i] += " (" + t.Name + ")"
+				}
+			}
+			b.WriteString("\nFINISHED TASKS (done; their workspaces are at <slug>/ while they last; " +
+				"leave them be unless the user asks): " + strings.Join(names, ", ") + "\n")
+		}
+	}
+	b.WriteString("\nJOURNAL, every task's plan, decisions and notes, done tasks included " +
+		"(<slug>/entries.jsonl): " + o.journalDir + "\n")
 
 	if len(threads) > 0 {
 		b.WriteString("\nINBOX THREADS being followed (their sender reads what you say " +

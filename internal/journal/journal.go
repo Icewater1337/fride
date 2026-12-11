@@ -88,8 +88,13 @@ type Entry struct {
 }
 
 func dir(cfg *config.Config, slug string) string {
-	return filepath.Join(cfg.StateDir, "journal", slug)
+	return filepath.Join(Root(cfg.StateDir), slug)
 }
+
+// Root holds every task's journal, one folder per slug, done tasks included:
+// the record of past work that is small enough to search, where the
+// workspaces beside it are full checkouts.
+func Root(stateDir string) string { return filepath.Join(stateDir, "journal") }
 
 // Path is the workspace's journal file. It lives outside the worktrees, like
 // logs and pids, so recording a decision never dirties `git status`.
