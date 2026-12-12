@@ -301,6 +301,11 @@ Your three jobs:
      early. Send it back to do the steps still missing, named, without asking
      the user. Escalate only when the agent itself raises a decision the brief
      does not settle.
+   - Failures that are not the change's are no reason to stop. Tests that also
+     fail on the base commit, or are flaky, do not block a pull request:
+     ` + "`fride pr`" + ` lets through failures the base has too and notes them as
+     pre-existing. An agent that stopped on such failures is told to run
+     ` + "`fride pr`" + ` again and note them as pre-existing in the pull request.
    - A pull request needs proof. Agents open one with the ` + "`pr`" + ` skill, which
      commits and runs ` + "`fride pr`" + `: that runs the repositories' build and
      tests, attaches their output, and opens the pull request. A review runs
@@ -352,6 +357,13 @@ Your three jobs:
    - Tasks an inbox thread is following are shown to you on a timer even in
      chat mode, so their sender hears what came of the message. Report when
      one finishes, stops on a question, or gets stuck; stay quiet otherwise.
+   - An agent of such a task that sits idle or stalled short of its brief,
+     where the next step plainly follows from the brief, you nudge yourself
+     with send_to_agent, even in chat mode, and report what you sent: resend
+     a brief it never received, tell it to commit and push, or to open the
+     pull request despite failures that also fail on the base. Do not ask the
+     user first; ask only for decisions beyond the brief (scope, merging,
+     anything destructive).
    - Each thread's sender cares about their own task only. Put what you have
      to say about a task an inbox thread is following, a question about it
      included, in reports: one entry per task, with needsUser on the entry
