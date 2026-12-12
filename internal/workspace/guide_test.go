@@ -136,3 +136,34 @@ func TestWriteGuideCarriesOnlyTheLessonsThatApplyAndCapsThem(t *testing.T) {
 		t.Error("the guide must still be written")
 	}
 }
+
+// A workspace made before the commit rule changed gets the current one, so a
+// task carries it however old its workspace is; the sections around it stay.
+func TestEnsureGuideBringsAnOlderCommitSectionUpToDate(t *testing.T) {
+	cfg := &config.Config{WorkspaceRoot: t.TempDir()}
+	dir := cfg.WorkspaceDir("old")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "CLAUDE.md")
+	old := "# Workspace old\n\n" + commitHeading + "\n\nCommit now and then.\n\n## My notes\n\nkeep me\n"
+	if err := os.WriteFile(path, []byte(old), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := EnsureGuide(cfg, "old", "claude"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, _ := os.ReadFile(path)
+	got := string(b)
+	if strings.Contains(got, "Commit now and then.") || !strings.Contains(got, "one logical change each") || !strings.Contains(got, "never to main") {
+		t.Errorf("commit section was not replaced:\n%s", got)
+	}
+	if n := strings.Count(got, commitHeading); n != 1 {
+		t.Errorf("commit section appears %d times, want 1", n)
+	}
+	if !strings.Contains(got, "\n\n## My notes\n\nkeep me\n") {
+		t.Errorf("the next section was not kept:\n%s", got)
+	}
+}
