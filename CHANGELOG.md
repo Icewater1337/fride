@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Every task's guide asks for small commits, one logical change each, pushed to
+  the task branch after each one and never to main or another base branch;
+  workspaces made earlier get the new wording when FrIDE next starts an agent there.
 - Evidence before done: an agent's move of a task to Done (orchestrator, companion)
   needs evidence of each point of the plan and no weakened tests, else the task
   goes back to the agent with the missing points named; by hand it only warns.

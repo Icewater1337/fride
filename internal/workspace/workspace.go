@@ -581,13 +581,16 @@ const commitHeading = "## Commit and push as you go"
 const commitSection = `
 ` + commitHeading + `
 
-This machine may go away mid-task; the work then continues on another one from
-what this branch has on its remote. So commit each small, self-contained step
-as soon as it builds (a function and its test, one fix, one doc update) and
-push the branch right after (` + "`git push -u origin HEAD`" + `). Never sit on
-hours of uncommitted or unpushed work: a shutdown should cost minutes at most.
-Pushing a branch is not opening a pull request; that still goes through
-` + "`fride pr`" + ` below.
+This machine may go away mid-task, or the task may be moved or stopped; the
+work then continues on another one from what this branch has on its remote.
+So work in small commits, one logical change each (a function and its test,
+one fix, one doc update), commit each as soon as it builds, and push the task
+branch right after (` + "`git push -u origin HEAD`" + `). Never sit on hours of
+uncommitted or unpushed work: a shutdown should cost minutes at most.
+
+Push only to this task's branch, never to main or any other base branch.
+Pushing a branch is neither opening nor merging a pull request; opening one
+still goes through ` + "`fride pr`" + ` below.
 `
 
 const stackHeading = "## Running the stack"
@@ -633,13 +636,10 @@ func EnsureGuide(cfg *config.Config, slug, agentKind string) error {
 	s := string(b)
 	// The pull request section follows what `fride pr` does, so an older one
 	// is replaced rather than left to describe what no longer happens.
-	if i := strings.Index(s, prHeading); i >= 0 {
-		end := len(s)
-		if j := strings.Index(s[i:], "\n## "); j >= 0 {
-			end = i + j // the next section keeps its blank line
-		}
-		s = s[:i] + strings.TrimPrefix(prSection+ciSection(cfg), "\n") + s[end:]
-	}
+	s = replaceSection(s, prHeading, prSection+ciSection(cfg))
+	// So is the commit rule, so a workspace from before it changed gets the
+	// current one.
+	s = replaceSection(s, commitHeading, commitSection)
 	if !strings.Contains(s, stackHeading) {
 		s += "\n" + stackSection(cfg, slug)
 	}
@@ -653,6 +653,20 @@ func EnsureGuide(cfg *config.Config, slug, agentKind string) error {
 		return nil
 	}
 	return os.WriteFile(path, []byte(s), 0o644)
+}
+
+// replaceSection puts section in place of the one under heading in s, up to
+// the next heading, and leaves s as it is when it has no such section.
+func replaceSection(s, heading, section string) string {
+	i := strings.Index(s, heading)
+	if i < 0 {
+		return s
+	}
+	end := len(s)
+	if j := strings.Index(s[i:], "\n## "); j >= 0 {
+		end = i + j // the next section keeps its blank line
+	}
+	return s[:i] + strings.TrimPrefix(section, "\n") + s[end:]
 }
 
 // copyIncludes replicates Claude Code's .worktreeinclude behaviour, which only
