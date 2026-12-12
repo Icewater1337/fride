@@ -22,7 +22,8 @@ func TestTheGuideSendsPullRequestsThroughThePRSkill(t *testing.T) {
 	for _, want := range []string{prHeading, "follow the `pr` skill", ".claude/skills/pr/SKILL.md",
 		"Never open a pull request", "fride proof", "fride task base",
 		".claude/skills/pr-review/SKILL.md", "only when the user asks for a review",
-		"merge the base\ninto the branch", "without asking the owner"} {
+		"merge the base\ninto the branch", "without asking the owner",
+		"noting them as pre-existing", "Do not\nend your turn idle"} {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("guide lacks %q", want)
 		}

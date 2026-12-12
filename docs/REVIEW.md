@@ -624,6 +624,15 @@ Markdown block for a pull request's description. A changed repository with
 neither command fails the proof, saying which keys to set: a proof that ran
 nothing proves nothing.
 
+*Failures that were there before.* A test command that fails is run again on
+the merge-base, in a temporary worktree. When every failing test it names
+(Go's `--- FAIL:` and `FAIL pkg`, pytest's `FAILED`/`ERROR`, jest's `●`) also
+fails there, the check is marked pre-existing: the proof passes, and its
+block says which failures the base has too. Anything else keeps the proof
+failed: output naming no test FrIDE recognises, output cut short, a base that
+passes or fails differently. So an agent is not stopped by a test it did not
+break, and a failure the change causes still blocks.
+
 *Which version.* A proof is anchored to a tree, not a commit: the working
 tree as `git add -A` would commit it (built in an index of its own, from a
 copy of the real one that keeps its date, so git still re-reads a file edited

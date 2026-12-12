@@ -47,6 +47,15 @@ request.
 - **The proof failed:** fix the cause properly (no workaround, no special case
   for the failing input, no silenced error), commit, and run `fride pr` again.
   Never skip, weaken or delete a test to get it through.
+- **It failed on tests the change did not break:** `fride pr` runs a failing
+  test command on the base commit as well, and opens the pull request anyway
+  when every failure also fails there, noting them as pre-existing. A flaky
+  test: run `fride pr` again. A failure that happens on the base too but that
+  `fride pr` still refuses (it did not recognise the runner's output): note it
+  in the description as pre-existing, record it with
+  `fride note followup`, and tell the user what blocks the pull request. Never
+  stop silently with no pull request: either it is open, or the user knows
+  exactly why not.
 - **The push was refused:** somebody else pushed to the branch. Tell the user;
   do not force it.
 - **The pull request conflicts with its base or is behind it:** merge the base

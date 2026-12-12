@@ -524,6 +524,15 @@ fails, and pushes the branch and opens the pull request with their output
 attached, or updates the one that is open. Never open a pull request with
 ` + "`gh`" + ` or ` + "`glab`" + ` yourself.
 
+Failures that are not your change's are no reason to stop. ` + "`fride pr`" + ` runs a
+failing test command on the base commit too, and opens the pull request when
+every failure also fails there, noting them as pre-existing. A test that fails
+on its own now and then (flaky) gets ` + "`fride pr`" + ` run again; one that keeps
+failing on the base in a way ` + "`fride pr`" + ` does not recognise: say so in the
+description as pre-existing, record a ` + "`followup`" + `, and tell the user. Do not
+end your turn idle while the brief's goal is unmet: stop only for a real
+question, one the brief does not answer.
+
 Review the change only when the user asks for a review: then follow
 ` + "`.claude/skills/pr-review/SKILL.md`" + `. Do not start review subagents, ` + "`/code-review`" + `
 or a repository's review skill on your own.

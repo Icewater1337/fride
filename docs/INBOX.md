@@ -26,9 +26,11 @@ again.
 Sent with `--follow`, the thread also **follows** the tasks it went to: when
 an agent finishes, stops on a question or gets stuck, the orchestrator reports
 it there, tells a hung agent to go on, and FrIDE types what is wrong with the
-task's pull request into its agent. That happens in chat mode too, but in chat
-mode the orchestrator only *proposes* what to do next for those tasks and
-waits for a reply. Following acts on a task while nobody watches it, so it is
+task's pull request into its agent. That happens in chat mode too. There the
+orchestrator still nudges an agent that sits idle short of its brief (resend a
+brief that never arrived, commit and push, open the pull request despite
+failures the base has too) and reports it, within the same limit on sends
+as orchestrate mode; anything else it only *proposes* and waits for a reply. Following acts on a task while nobody watches it, so it is
 asked for per message and never assumed: a relay whose sender waits for the
 outcome asks for it, a script that only hands work over does not.
 
