@@ -76,9 +76,12 @@ type PR struct {
 	// CI is the state of its checks on the head commit. Pending says some
 	// are still running, which can be true while CI is already failed: a
 	// failure is known as soon as one check fails.
-	CI      string  `json:"ci,omitempty"`
-	Pending bool    `json:"pending,omitempty"`
-	Failed  []Check `json:"failed,omitempty"`
+	CI      string `json:"ci,omitempty"`
+	Pending bool   `json:"pending,omitempty"`
+	// Expected says a required status has not reported yet. It keeps CI
+	// from passing, but is not running: Pending does not wait on it.
+	Expected bool    `json:"expected,omitempty"`
+	Failed   []Check `json:"failed,omitempty"`
 
 	Mergeable string `json:"mergeable,omitempty"`
 	// Behind says the base has commits the branch lacks, so CI ran on a tree
@@ -349,7 +352,11 @@ func (p *PR) Summary() string {
 			}
 			facts = append(facts, s)
 		case CIPending:
-			facts = append(facts, "CI running")
+			if p.Pending {
+				facts = append(facts, "CI running")
+			} else {
+				facts = append(facts, "CI waiting on a required status that has not reported")
+			}
 		case CIPassed:
 			facts = append(facts, "CI passed")
 		}

@@ -303,7 +303,7 @@ func prPlan(pr forge.PR, sent map[string]prSent) (todo []prNudge, drop []string)
 					todo = append(todo, untrustedNote(pr, "review comment", c.Author, c.ID, c.Doubt))
 				}
 			}
-			sig := threadSig(ok, pr.Author)
+			sig := threadSig(th.Comments, pr.Author)
 			if sig == "" {
 				continue
 			}
@@ -363,22 +363,27 @@ func prURLOf(key string) string {
 	return f[1]
 }
 
-// threadSig is what a thread has to say: its latest comment, unless that is
-// the pull request's author replying, which leaves it the reviewer's turn
-// and nothing to tell. The thread's first comment counts whoever wrote it: on
-// a pull request opened with the user's own account, the user's comments are
-// the author's too. The author is matched as forge matches it, so a GitHub
-// App's "name[bot]" replies are its "app/name" pull request's author's.
+// threadSig is what a thread has to say: its latest trusted comment, unless
+// that is the pull request's author replying, which leaves it the reviewer's
+// turn and nothing to tell. The thread's first comment counts whoever wrote
+// it: on a pull request opened with the user's own account, the user's
+// comments are the author's too. First is by position in the whole thread,
+// untrusted comments included: the author's reply to a stranger's thread is
+// still a reply (fride#310). The author is matched as forge matches it, so a
+// GitHub App's "name[bot]" replies are its "app/name" pull request's
+// author's.
 func threadSig(cs []forge.Comment, author string) string {
-	n := len(cs)
-	if n == 0 {
-		return ""
+	for i := len(cs) - 1; i >= 0; i-- {
+		c := cs[i]
+		if !c.Trusted {
+			continue
+		}
+		if i > 0 && forge.IsAuthor(c.Author, author) {
+			return ""
+		}
+		return c.ID
 	}
-	last := cs[n-1]
-	if n > 1 && forge.IsAuthor(last.Author, author) {
-		return ""
-	}
-	return last.ID
+	return ""
 }
 
 // ciFingerprint identifies a CI failure by its failed checks and their log

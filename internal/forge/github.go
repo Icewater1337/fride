@@ -231,16 +231,19 @@ func (g *ghPR) pr() *PR {
 				Trust: githubTrust(r.AuthorAssociation, r.Author.Login, pr.Author)})
 		}
 	}
-	pr.CI, pr.Pending, pr.Failed = githubCI(g.StatusCheckRollup)
+	pr.CI, pr.Pending, pr.Expected, pr.Failed = githubCI(g.StatusCheckRollup)
 	return pr
 }
 
 // githubCI reads the checks of the head commit. A check that was re-run is
 // listed once per run, and only its latest run counts. A cancelled run is
 // not a failure: it is usually one a newer push superseded. A status that
-// is only expected (required, never reported) is not counted as running,
-// or a failure could wait on it forever.
-func githubCI(checks []ghCheck) (state string, pending bool, failed []Check) {
+// is only expected (required by branch protection, not reported yet) is
+// reported apart from running checks: it keeps CI from passing (#293), so
+// alone it is pending, but it is not running, so a failure beside it is told
+// without waiting on it, which may be forever when the status is from a CI
+// that is gone (#311).
+func githubCI(checks []ghCheck) (state string, pending, expected bool, failed []Check) {
 	latest := map[string]ghCheck{}
 	var order []string
 	for _, c := range checks {
@@ -264,9 +267,10 @@ func githubCI(checks []ghCheck) (state string, pending bool, failed []Check) {
 			switch c.State {
 			case "FAILURE", "ERROR":
 				failed = append(failed, Check{Name: c.Context, URL: c.TargetURL})
-			case "PENDING", "EXPECTED":
-				// EXPECTED: a required status that has not reported yet.
+			case "PENDING":
 				pending = true
+			case "EXPECTED":
+				expected = true
 			}
 			continue
 		}
@@ -289,12 +293,12 @@ func githubCI(checks []ghCheck) (state string, pending bool, failed []Check) {
 	switch {
 	case len(failed) > 0:
 		state = CIFailed
-	case pending:
+	case pending || expected:
 		state = CIPending
 	case seen:
 		state = CIPassed
 	}
-	return state, pending, failed
+	return state, pending, expected, failed
 }
 
 // jobURL matches a GitHub Actions job's page, whose last number is the job.

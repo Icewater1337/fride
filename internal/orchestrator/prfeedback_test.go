@@ -496,13 +496,43 @@ func TestUntrustedThreadCommentsAreLeftOut(t *testing.T) {
 // fride#199: a GitHub App's pull request is "app/name", its replies are
 // "name[bot]"; its own reply leaves the thread to the reviewer.
 func TestThreadSigKnowsAnAppsReplies(t *testing.T) {
-	cs := []forge.Comment{{ID: "1", Author: "reviewer"}, {ID: "2", Author: "fride-app[bot]"}}
+	cs := []forge.Comment{{ID: "1", Author: "reviewer", Trust: yes}, {ID: "2", Author: "fride-app[bot]", Trust: yes}}
 	if s := threadSig(cs, "app/fride-app"); s != "" {
 		t.Fatalf("the app's own reply is news: %q", s)
 	}
-	cs = append(cs, forge.Comment{ID: "3", Author: "reviewer"})
+	cs = append(cs, forge.Comment{ID: "3", Author: "reviewer", Trust: yes})
 	if s := threadSig(cs, "app/fride-app"); s != "3" {
 		t.Fatalf("the reviewer's answer: %q", s)
+	}
+}
+
+// fride#310: the author's reply in a thread a stranger started is a reply,
+// though the stranger's comment is withheld: the reviewer's turn, nothing to
+// type, and the stranger noted.
+func TestAuthorReplyToAnUntrustedThreadIsNotTyped(t *testing.T) {
+	pr := openPR()
+	pr.Threads = []forge.Thread{{ID: "T1", Comments: []forge.Comment{
+		{ID: "c1", Author: "stranger", Body: "Rename it.", Trust: forge.Trust{Doubt: "has no write access to the repository"}},
+		{ID: "c2", Author: pr.Author, Body: "Won't do, see the issue.", Trust: yes}}}}
+	todo, _ := prPlan(pr, nil)
+	if len(todo) != 1 || !todo[0].note || !strings.Contains(todo[0].text, "@stranger") {
+		t.Fatalf("todo = %+v, want only the note about @stranger", todo)
+	}
+	// The author's own comment opening a thread still counts.
+	pr.Threads[0].Comments = pr.Threads[0].Comments[1:]
+	if todo, _ := prPlan(pr, nil); len(todo) != 1 || todo[0].note || todo[0].sig != "c2" {
+		t.Fatalf("todo = %+v, want the author's first comment typed", todo)
+	}
+}
+
+// fride#311: a failure beside a required status that never reports is told;
+// the status keeps the merge gate closed, which reads CI, not Pending.
+func TestCIFailureBesideAnExpectedStatusIsTyped(t *testing.T) {
+	pr := failingCI("bbbbbbbb2")
+	pr.Expected = true
+	todo, _ := prPlan(pr, nil)
+	if len(todo) != 1 || todo[0].key != "ci "+pr.URL {
+		t.Fatalf("todo = %+v, want the CI failure", todo)
 	}
 }
 
