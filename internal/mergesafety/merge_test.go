@@ -105,6 +105,21 @@ func TestMergeAutoRefusesCancelledCI(t *testing.T) {
 	}
 }
 
+// A required status that never reported keeps the gate closed, alone or
+// beside a failure, though it no longer holds back the failure's nudge (#311).
+func TestMergeAutoRefusesAnExpectedStatus(t *testing.T) {
+	expected := `{"__typename":"StatusContext","context":"legacy-ci","state":"EXPECTED"}`
+	for name, list := range map[string]string{
+		"alone":          strings.Replace(pr("abc", "CLEAN"), "]}]", ","+expected+"]}]", 1),
+		"beside failure": strings.Replace(strings.Replace(pr("abc", "CLEAN"), "SUCCESS", "FAILURE", 1), "]}]", ","+expected+"]}]", 1),
+	} {
+		f := &fake{list: list}
+		if _, err := merge(f, Options{MergeSafetyFor: on, Rand: never, Auto: true}); !errors.Is(err, ErrNotReady) || len(f.calls) != 0 {
+			t.Errorf("%s: %v %v", name, err, f.calls)
+		}
+	}
+}
+
 // The diff's own '+' must not become the '+' of a phone number (#296).
 func TestMergeAutoScansAddedContentWithoutDiffMarker(t *testing.T) {
 	f := &fake{list: pr("abc", "CLEAN"), diff: "+++ b/data.csv\n+2026-12-06,ok\n"}

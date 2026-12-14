@@ -334,7 +334,7 @@ func TestGitHubTrustOfTheAuthor(t *testing.T) {
 }
 
 func TestGitHubPending(t *testing.T) {
-	state, pending, failed := githubCI([]ghCheck{
+	state, pending, _, failed := githubCI([]ghCheck{
 		{Name: "a", Status: "IN_PROGRESS"},
 		{Name: "b", Status: "COMPLETED", Conclusion: "SUCCESS"},
 		{Type: "StatusContext", Context: "required", State: "EXPECTED"},
@@ -342,7 +342,7 @@ func TestGitHubPending(t *testing.T) {
 	if state != CIPending || !pending || len(failed) != 0 {
 		t.Fatalf("%q %v %v", state, pending, failed)
 	}
-	if state, _, _ := githubCI(nil); state != "" {
+	if state, _, _, _ := githubCI(nil); state != "" {
 		t.Fatalf("no checks read as %q", state)
 	}
 }
@@ -351,19 +351,28 @@ func TestGitHubPending(t *testing.T) {
 // stale never finished testing the change (#293).
 func TestGitHubUnfinishedRunIsNotPassed(t *testing.T) {
 	for _, concl := range []string{"CANCELLED", "STALE", "FAILURE", ""} {
-		state, pending, failed := githubCI([]ghCheck{{Name: "t", Status: "COMPLETED", Conclusion: concl}})
+		state, pending, _, failed := githubCI([]ghCheck{{Name: "t", Status: "COMPLETED", Conclusion: concl}})
 		if state != CIFailed || pending || len(failed) != 1 {
 			t.Errorf("%q: %q %v %v", concl, state, pending, failed)
 		}
 	}
 	for _, concl := range []string{"SUCCESS", "NEUTRAL", "SKIPPED"} {
-		if state, _, _ := githubCI([]ghCheck{{Name: "t", Status: "COMPLETED", Conclusion: concl}}); state != CIPassed {
+		if state, _, _, _ := githubCI([]ghCheck{{Name: "t", Status: "COMPLETED", Conclusion: concl}}); state != CIPassed {
 			t.Errorf("%q: %q", concl, state)
 		}
 	}
-	// A required status that never reported is still to come, not passed.
-	if state, pending, _ := githubCI([]ghCheck{{Type: "StatusContext", Context: "r", State: "EXPECTED"}}); state != CIPending || !pending {
-		t.Errorf("expected status: %q %v", state, pending)
+	// A required status that never reported is still to come, not passed;
+	// but it is not running either (#311).
+	if state, pending, expected, _ := githubCI([]ghCheck{{Type: "StatusContext", Context: "r", State: "EXPECTED"}}); state != CIPending || pending || !expected {
+		t.Errorf("expected status: %q pending %v expected %v", state, pending, expected)
+	}
+	// fride#311: a failure beside a required status that never reports is
+	// failed and not waiting: told, while CI stays not passed for the gate.
+	state, pending, expected, failed := githubCI([]ghCheck{
+		{Type: "CheckRun", Name: "test", Conclusion: "FAILURE"},
+		{Type: "StatusContext", Context: "legacy-ci", State: "EXPECTED"}})
+	if state != CIFailed || pending || !expected || len(failed) != 1 || failed[0].Name != "test" {
+		t.Errorf("failure beside an expected status: %q pending %v expected %v %v", state, pending, expected, failed)
 	}
 	if pr := (glMR{State: "opened", HeadPipeline: &glPipe{Status: "canceled"}}).pr(); pr.CI != CIFailed {
 		t.Errorf("canceled pipeline: %+v", pr)
