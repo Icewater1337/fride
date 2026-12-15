@@ -31,9 +31,13 @@ func (s *Server) handleLessons(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err)
 		return
 	}
+	// Empty, never nil: a nil slice encodes as null, and the view reads .length.
 	ls := st.Lessons
+	if ls == nil {
+		ls = []lessons.Lesson{}
+	}
 	lessons.Sort(ls)
-	var checks []lessons.Lesson
+	checks := []lessons.Lesson{}
 	for _, l := range ls {
 		if l.ShouldBecomeCheck() {
 			checks = append(checks, l)
@@ -67,7 +71,9 @@ func (s *Server) retroSignals(t *store.Task) []lessons.Signal {
 // retro runs the retro of a task that has just been closed, in the
 // background: it asks a model, which must not hold up closing. A lesson that
 // has now recurred often enough becomes a follow-up of this task, which is
-// how the owner hears of it (the rationale document, the companion's event).
+// how the owner hears of it: the rationale document, rewritten here, and the
+// ledger when it publishes on Done. The companion's done event usually goes
+// out before the model answers, so it may not carry it.
 func (s *Server) retro(t *store.Task) {
 	if !s.cfg.Settings.LessonsEnabled() {
 		return
@@ -90,5 +96,18 @@ func (s *Server) retro(t *store.Task) {
 		_ = journal.Append(s.cfg, t.Slug, journal.Entry{Kind: journal.KindFollowup, Repo: l.Repo, Path: l.Area,
 			Text: fmt.Sprintf("Turn lesson %s into a check: %s", l.ID, l.Text),
 			Why:  fmt.Sprintf("It has now come up in %d tasks (lessons.json in the FrIDE home): an agent told this %d times keeps forgetting it, so code should enforce it.", l.Count, l.Count)})
+	}
+	if len(crossed) == 0 {
+		return
+	}
+	// The document and the ledger copy were written at Done, before the model
+	// answered: write them again so the follow-up reaches them. journal.Publish
+	// serialises with the Done-time publish and composes under its lock, so the
+	// last of the two carries the follow-up whichever runs first.
+	if _, err := s.writeRationale(t, false); err != nil {
+		log.Printf("task %s: could not rewrite the rationale document after the retro: %v", t.Slug, err)
+	}
+	if journal.PublishOnDone(s.cfg) {
+		s.publishLedger(t)
 	}
 }

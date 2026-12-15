@@ -15,10 +15,11 @@ function renderLessons(d) {
   host.appendChild(el('p', 'lede', (d.enabled ? '' : 'Off (lessons.enabled is false in config.json). ') +
     'Given to new agents by repository, role and area. Edit or delete them by hand in ' + d.file + '.'));
   if (d.unreadable) host.appendChild(el('p', 'lede', d.unreadable + ' entries in the file could not be read and are kept as they are.'));
-  if (d.checks.length) {
-    host.appendChild(el('p', 'lede', 'Keeps happening, should become a check: ' + d.checks.map(l => l.id).join(', ')));
+  const checks = d.checks || [], lessons = d.lessons || [];
+  if (checks.length) {
+    host.appendChild(el('p', 'lede', 'Keeps happening, should become a check: ' + checks.map(l => l.id).join(', ')));
   }
-  if (!d.lessons.length) { host.appendChild(el('p', 'lede', 'None yet.')); return; }
+  if (!lessons.length) { host.appendChild(el('p', 'lede', 'None yet.')); return; }
   const wrap = el('div', 'tablewrap');
   const t = el('table', 'table');
   const tr = el('tr');
@@ -27,7 +28,7 @@ function renderLessons(d) {
   thead.appendChild(tr);
   t.appendChild(thead);
   const body = el('tbody');
-  for (const l of d.lessons) {
+  for (const l of lessons) {
     const r = el('tr');
     const tags = [l.repo, l.role, l.area].filter(Boolean).join(' · ') || 'everywhere';
     const text = l.text + (l.cause ? ' (cause: ' + l.cause + ')' : '') + (l.count >= 3 ? ' ← should become a check' : '');

@@ -1448,17 +1448,7 @@ func (s *Server) setStatus(slug string, status store.Status) (*store.Task, error
 	// Publishing talks to the ledger's server, so it runs in the background:
 	// closing a task must not wait on a network round trip.
 	if journal.PublishOnDone(s.cfg) {
-		go func(t *store.Task) {
-			pub, err := journal.Publish(s.cfg, t.Slug, rationaleOptions(t))
-			switch {
-			case err != nil:
-				log.Printf("task %s: could not publish to the ledger: %v", t.Slug, err)
-			case pub.Skipped != "":
-				log.Printf("task %s: ledger publish skipped — %s", t.Slug, pub.Skipped)
-			default:
-				log.Printf("task %s: published %s to the ledger on %s %s", t.Slug, pub.Path, pub.Branch, pub.Link)
-			}
-		}(updated)
+		go s.publishLedger(updated)
 	}
 	// Done also closes every terminal and agent session of the task — after the
 	// rationale, which may still read their transcripts, and for the same reason
@@ -1474,6 +1464,20 @@ func (s *Server) setStatus(slug string, status store.Status) (*store.Task, error
 		}
 	}
 	return updated, nil
+}
+
+// publishLedger publishes the task's rationale document to the ledger and
+// logs the outcome: it runs in the background, so nobody else would see it.
+func (s *Server) publishLedger(t *store.Task) {
+	pub, err := journal.Publish(s.cfg, t.Slug, rationaleOptions(t))
+	switch {
+	case err != nil:
+		log.Printf("task %s: could not publish to the ledger: %v", t.Slug, err)
+	case pub.Skipped != "":
+		log.Printf("task %s: ledger publish skipped — %s", t.Slug, pub.Skipped)
+	default:
+		log.Printf("task %s: published %s to the ledger on %s %s", t.Slug, pub.Path, pub.Branch, pub.Link)
+	}
 }
 
 func rationaleOptions(t *store.Task) journal.Options {
