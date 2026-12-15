@@ -295,16 +295,34 @@ func TestChatModeOnlyProposesForFollowedTasks(t *testing.T) {
 	o.st.Threads = []Thread{{ID: 1, Source: "plaud", Follow: true, Status: ThreadActive, Tasks: []string{"t1"}}}
 	o.mu.Unlock()
 
-	// Chat mode: nobody handed t1 to the loop, so it may report, not act.
-	o.apply(Reply{Actions: []Action{{Kind: ActSendToAgent, Task: "t1", Text: "go on"}}}, loop)
-	if _, sent, _ := h.counts(); sent != 0 {
-		t.Fatalf("the loop acted in chat mode: %v", h.sent)
+	// Chat mode: nobody handed t1 to the loop, so it may report, not act —
+	// beyond nudging its agent on along the brief.
+	o.apply(Reply{Actions: []Action{{Kind: ActSetStatus, Task: "t1", Status: "done"}}}, loop)
+	if len(h.statuses) != 0 {
+		t.Fatalf("the loop acted in chat mode: %v", h.statuses)
 	}
 	if v := threadOf(t, o, 1); v.Status != ThreadAsking {
 		t.Fatalf("a proposal about a followed task must put the question to its thread: %s", v.Status)
 	}
 	if v := threadOf(t, o, 1); len(v.Messages) == 0 || !strings.Contains(v.Messages[0].Text, "proposed") {
 		t.Fatal("the proposal was not filed under the thread")
+	}
+}
+
+// An agent idle short of its brief is nudged on in chat mode too, not left
+// waiting for the user's yes (#372, #374); the loop's send budget still holds.
+func TestChatModeNudgesFollowedTasksWithinTheBudget(t *testing.T) {
+	h := newFakeHost()
+	o := newTestOrch(t, h)
+	o.mu.Lock()
+	o.st.Threads = []Thread{{ID: 1, Source: "plaud", Follow: true, Status: ThreadActive, Tasks: []string{"t1"}}}
+	o.mu.Unlock()
+	nudge := Reply{Actions: []Action{{Kind: ActSendToAgent, Task: "t1", Text: "open the PR, noting the pre-existing failures"}}}
+	for i := 0; i < maxUnansweredNudges+2; i++ {
+		o.apply(nudge, loop)
+	}
+	if _, sent, _ := h.counts(); sent != maxUnansweredNudges {
+		t.Fatalf("sent %d nudges in chat mode, want the budget of %d", sent, maxUnansweredNudges)
 	}
 }
 

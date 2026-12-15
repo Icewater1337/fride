@@ -221,8 +221,12 @@ func (o *Orchestrator) prompt(lead string, obs []Observation) string {
 		}
 	} else if lead == "" {
 		b.WriteString("\nThis look is only for the tasks inbox threads are following. " +
-			"In chat mode you may not act unprompted: report what came of them, and if " +
-			"something should be done, describe it and set needsUser=true.")
+			"Report what came of them. An agent idle or stalled short of its brief, where the " +
+			"next step plainly follows from it (resend a brief that never arrived, commit and " +
+			"push, open the pull request despite failures that also fail on the base), you " +
+			"nudge yourself with send_to_agent, even in chat mode, and report what you sent. " +
+			"Anything else (a new task, a status, a new agent, a decision beyond the brief) " +
+			"you describe and set needsUser=true.")
 	}
 	b.WriteString("\n\n")
 

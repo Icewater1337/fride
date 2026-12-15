@@ -77,6 +77,12 @@ type Check struct {
 	// Err says why it did not run to an exit code: it timed out, or could not
 	// start.
 	Err string `json:"err,omitempty"`
+	// Failures are the failing tests a failed run named (failureNames); empty
+	// when it named none FrIDE recognises, or its output was cut.
+	Failures []string `json:"failures,omitempty"`
+	// PreExisting marks a failed test run whose every failure also fails on
+	// the base commit: not the change's doing, so it does not fail the proof.
+	PreExisting bool `json:"preExisting,omitempty"`
 }
 
 // Target is one repository of a task to prove: its worktree, its base, and
@@ -254,9 +260,14 @@ func TakeProof(ctx context.Context, targets []Target, progress io.Writer) Proof 
 			fmt.Fprintf(progress, "%s %s: %s\n", t.Name, label, c.command)
 			ch := runCheck(ctx, t.Dir, c.kind, c.command)
 			ch.Part = c.part
+			if !ch.OK && c.kind == "test" && len(ch.Failures) > 0 {
+				fmt.Fprintf(progress, "  %s; running it on the base %s, to tell what the change broke from what was broken already\n",
+					ch.verdict(), short(mb))
+				ch.PreExisting = alsoOnBase(ctx, t.Dir, mb, c.command, ch.Failures)
+			}
 			r.Checks = append(r.Checks, ch)
 			fmt.Fprintf(progress, "  %s\n", ch.verdict())
-			if !ch.OK {
+			if !ch.OK && !ch.PreExisting {
 				if ch.Output != "" {
 					fmt.Fprintln(progress, indent(lastLines(ch.Output, 30), "  | "))
 				}
@@ -318,7 +329,54 @@ func (r ProofRepo) passed() bool {
 		return false
 	}
 	for _, c := range r.Checks {
-		if !c.OK {
+		if !c.OK && !c.PreExisting {
+			return false
+		}
+	}
+	return true
+}
+
+// failureRe finds the names of failing tests in a runner's output: Go's
+// "--- FAIL: TestX" and "FAIL pkg", pytest's "FAILED x::y" and "ERROR x",
+// jest's "● Suite › test".
+// shortcut: these runners only; another one's failures are never pre-existing, add its format when a repo needs it.
+var failureRe = regexp.MustCompile(`(?m)^\s*--- FAIL: (\S+)|^FAIL[ \t]+(\S+)|^(?:FAILED|ERROR) (\S+)|^\s*● (.+?)\s*$`)
+
+// failureNames are the failing tests output names, sorted and each once.
+func failureNames(output string) []string {
+	var names []string
+	for _, m := range failureRe.FindAllStringSubmatch(output, -1) {
+		for _, g := range m[1:] {
+			if g != "" && !slices.Contains(names, g) {
+				names = append(names, g)
+			}
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+// alsoOnBase runs command on the base commit, in a worktree of its own, and
+// reports whether every one of failed fails there too. Anything else — the
+// base passes, cannot be checked out, or fails differently — leaves the
+// failures the change's.
+func alsoOnBase(ctx context.Context, dir, base, command string, failed []string) bool {
+	tmp, err := os.MkdirTemp("", "fride-base-")
+	if err != nil {
+		return false
+	}
+	defer os.RemoveAll(tmp)
+	wt := filepath.Join(tmp, "base")
+	if _, err := git(dir, "worktree", "add", "--detach", wt, base); err != nil {
+		return false
+	}
+	defer git(dir, "worktree", "remove", "--force", wt)
+	b := runCheck(ctx, wt, "test", command)
+	if b.OK || len(b.Failures) == 0 {
+		return false
+	}
+	for _, f := range failed {
+		if !slices.Contains(b.Failures, f) {
 			return false
 		}
 	}
@@ -338,6 +396,10 @@ func runCheck(ctx context.Context, dir, kind, command string) Check {
 	err := cmd.Run()
 	c.Seconds = time.Since(start).Round(100 * time.Millisecond).Seconds()
 	c.Output = tail(out.String(), 4000)
+	// Names from output that was cut could miss a failure the change caused.
+	if err != nil && !out.cut {
+		c.Failures = failureNames(out.String())
+	}
 	switch ee, isExit := err.(*exec.ExitError); {
 	case ctx.Err() == context.DeadlineExceeded:
 		c.ExitCode, c.Err = -1, fmt.Sprintf("timed out after %s", proofTimeout)
@@ -363,6 +425,8 @@ func (c Check) label() string {
 
 func (c Check) verdict() string {
 	switch {
+	case c.PreExisting:
+		return "failed, but only on what also fails on the base commit: " + listSome(c.Failures, 5)
 	case c.Err != "":
 		return "failed: " + c.Err
 	case c.OK:
@@ -380,12 +444,14 @@ func seconds(s float64) string {
 type tailBuffer struct {
 	b   []byte
 	max int
+	cut bool // the start was dropped
 }
 
 func (t *tailBuffer) Write(p []byte) (int, error) {
 	t.b = append(t.b, p...)
 	if len(t.b) > 2*t.max {
 		t.b = append(t.b[:0], t.b[len(t.b)-t.max:]...)
+		t.cut = true
 	}
 	return len(p), nil
 }
@@ -508,6 +574,9 @@ func (p Proof) Markdown() string {
 	verdict := "Build and tests passed"
 	if !p.OK {
 		verdict = "**The proof failed**"
+	} else if pre := p.preExisting(); len(pre) > 0 {
+		verdict = "Build and tests passed, except failures that also fail on the base commit " +
+			"(pre-existing, not caused by this change: " + listSome(pre, 10) + ")"
 	}
 	fmt.Fprintf(&b, "%s, run by `fride proof` in the task's worktrees at %s.\n\n",
 		verdict, p.Taken.UTC().Format("2006-01-02 15:04 UTC"))
@@ -533,7 +602,9 @@ func (p Proof) Markdown() string {
 		}
 		for _, c := range r.Checks {
 			res := "passed"
-			if !c.OK {
+			if c.PreExisting {
+				res = fmt.Sprintf("failed (exit %d), **pre-existing**: also fails on the base commit", c.ExitCode)
+			} else if !c.OK {
 				res = fmt.Sprintf("**failed** (exit %d)", c.ExitCode)
 				if c.Err != "" {
 					res = "**failed**: " + cell(c.Err)
@@ -654,7 +725,11 @@ func (p Proof) Brief(byHand []agent.Command, changed bool) string {
 	case p.Stale:
 		b.WriteString("PROOF: passed at " + at(p.Taken) + ", but the change moved since: it proves an earlier version.")
 	default:
-		b.WriteString("PROOF: build and tests passed at " + at(p.Taken) + " on the change as it is now.")
+		b.WriteString("PROOF: build and tests passed at " + at(p.Taken) + " on the change as it is now")
+		if pre := p.preExisting(); len(pre) > 0 {
+			b.WriteString(", except failures that also fail on the base commit (" + listSome(pre, 5) + "): pre-existing, not the change's")
+		}
+		b.WriteString(".")
 	}
 	if r := p.PR; r != nil && !p.Taken.IsZero() {
 		var links []string
@@ -674,6 +749,20 @@ func (p Proof) Brief(byHand []agent.Command, changed bool) string {
 	return b.String()
 }
 
+// preExisting are the failures the proof let through because the base commit
+// has them too.
+func (p Proof) preExisting() []string {
+	var out []string
+	for _, r := range p.Repos {
+		for _, c := range r.Checks {
+			if c.PreExisting {
+				out = append(out, c.Failures...)
+			}
+		}
+	}
+	return out
+}
+
 // failure names what failed first, for one line.
 func (p Proof) failure() string {
 	if p.Err != "" {
@@ -681,7 +770,7 @@ func (p Proof) failure() string {
 	}
 	for _, r := range p.Repos {
 		for _, c := range r.Checks {
-			if !c.OK {
+			if !c.OK && !c.PreExisting {
 				return r.Repo + " " + c.Kind + " " + c.verdict()
 			}
 		}

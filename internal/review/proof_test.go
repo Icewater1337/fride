@@ -503,3 +503,44 @@ func TestProofMatchesANonASCIIPathToItsCheck(t *testing.T) {
 		t.Fatalf("a change to docs/café.md should run the docs check: %+v", p.Repos[0])
 	}
 }
+
+// A test failure that the base commit has too is not the change's: the proof
+// passes and says so. One the base does not have still fails it.
+func TestProofLetsThroughFailuresTheBaseHasToo(t *testing.T) {
+	dir := repo(t)
+	gitT(t, dir, "switch", "-q", "main")
+	write(t, dir, "fails.txt", "--- FAIL: TestFlaky (0.01s)\nFAIL\texample.com/api\t0.02s\n")
+	gitT(t, dir, "add", "-A")
+	gitT(t, dir, "commit", "-qm", "a test that fails")
+	gitT(t, dir, "switch", "-q", "work")
+	gitT(t, dir, "reset", "-q", "--hard", "main")
+	write(t, dir, "server.go", "package api\n\nfunc Serve() {}\n")
+	gitT(t, dir, "commit", "-qam", "change")
+	test := "cat fails.txt; test ! -s fails.txt"
+	ctx := context.Background()
+
+	p := TakeProof(ctx, []Target{target(dir, "", test)}, nil)
+	c := p.Repos[0].Checks[0]
+	if !p.OK || !c.PreExisting || strings.Join(c.Failures, ",") != "TestFlaky,example.com/api" {
+		t.Fatalf("failures the base has too should not fail the proof: %+v", p)
+	}
+	if md := p.Markdown(); !strings.Contains(md, "pre-existing") {
+		t.Errorf("the pull request should say the failures are pre-existing:\n%s", md)
+	}
+	if out, _ := git(dir, "worktree", "list"); strings.Count(out, "\n") != 0 {
+		t.Errorf("the base's worktree was left behind:\n%s", out)
+	}
+
+	write(t, dir, "fails.txt", "--- FAIL: TestFlaky (0.01s)\n--- FAIL: TestNew (0.01s)\nFAIL\texample.com/api\t0.02s\n")
+	gitT(t, dir, "commit", "-qam", "breaks another")
+	if p = TakeProof(ctx, []Target{target(dir, "", test)}, nil); p.OK || p.Repos[0].Checks[0].PreExisting {
+		t.Fatalf("a failure the base does not have should fail the proof: %+v", p)
+	}
+
+	// Output naming no test FrIDE recognises proves nothing either way.
+	write(t, dir, "fails.txt", "something broke\n")
+	gitT(t, dir, "commit", "-qam", "unrecognised")
+	if p = TakeProof(ctx, []Target{target(dir, "", test)}, nil); p.OK {
+		t.Fatalf("an unrecognised failure should fail the proof: %+v", p)
+	}
+}

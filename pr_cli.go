@@ -73,7 +73,7 @@ func proofFailure(p review.Proof) string {
 	}
 	for _, r := range p.Repos {
 		for _, c := range r.Checks {
-			if !c.OK {
+			if !c.OK && !c.PreExisting {
 				return fmt.Sprintf("%s %s (%s)", r.Repo, c.Kind, c.Command)
 			}
 		}

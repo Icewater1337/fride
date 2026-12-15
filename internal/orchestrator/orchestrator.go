@@ -694,10 +694,12 @@ func (o *Orchestrator) apply(r Reply, tr turn) {
 		// are recorded as proposals and the user is asked — the chat is the
 		// approval channel, so answering "go ahead" is what runs them. Outside
 		// orchestrate mode the loop only runs for the tasks inbox threads are
-		// following, and nobody has handed those to it either.
+		// following, and nobody has handed those to it either — except a nudge:
+		// an agent idle short of its brief is sent on (#372), under the same
+		// send budget as the loop's, rather than left waiting for a yes.
 		o.mu.Lock()
-		propose := tr.origin == fromLoop &&
-			(o.st.Autonomy == AutonomyAsk || o.st.Mode != ModeOrchestrate)
+		propose := tr.origin == fromLoop && (o.st.Mode == ModeOrchestrate && o.st.Autonomy == AutonomyAsk ||
+			o.st.Mode != ModeOrchestrate && a.Kind != ActSendToAgent)
 		// An instruction still held for the task, from an earlier turn, goes
 		// first: typing this one now would overtake it, and the held one would
 		// then land after it, out of order and usually stale. So this one
