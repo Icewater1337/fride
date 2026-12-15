@@ -243,13 +243,26 @@ func prPlan(pr forge.PR, sent map[string]prSent) (todo []prNudge, drop []string)
 	has := func(k string) bool { _, ok := sent[k]; return ok }
 	if pr.State != forge.Open {
 		// Merged or closed: nothing about it is the agent's to do any more.
+		closing, moved := "closing "+url, "moved "+url
 		for k := range sent {
-			if prURLOf(k) == url {
+			if prURLOf(k) == url && k != closing && k != moved {
 				drop = append(drop, k)
 			}
 		}
 		sort.Strings(drop)
-		return nil, drop
+		if pr.State == forge.Merged {
+			// The task is closing: what is left is evidence, and that cites
+			// the merged change. An agent that wants fresh proof writes new
+			// code after the merge (#373), so it is told not to, once.
+			todo = append(todo, prNudge{key: closing, sig: forge.Merged, text: closingText(pr),
+				what: prWhat(pr) + " being merged (the task is closing)"})
+			if pr.AfterMerge > 0 {
+				todo = append(todo, prNudge{key: moved, note: true, text: fmt.Sprintf(
+					"%d commit(s) on the branch after %s was merged. The merged change does not contain them and they are "+
+						"no evidence; the owner decides whether to drop them or open a new task for them.", pr.AfterMerge, prWhat(pr))})
+			}
+		}
+		return todo, drop
 	}
 	label := prLabel(pr)
 
@@ -414,6 +427,14 @@ func ciSig(pr forge.PR) string {
 }
 
 // prLabel names the pull request in a message to the agent.
+// closingText tells the agent its pull request merged and what that leaves it.
+func closingText(pr forge.PR) string {
+	return fmt.Sprintf("%s is merged, so this task is closing. Do not change code, commit or push any more: "+
+		"the work that counts is what was merged. If FrIDE asks for evidence of a plan point, cite the merged "+
+		"pull request instead of writing anything new: `fride note note \"evidence P1: pr %s test <name>\"` "+
+		"(or `file <path>`, `commit <sha>`); FrIDE checks it against the forge.", prLabel(pr), pr.URL)
+}
+
 func prLabel(pr forge.PR) string {
 	s := prWhat(pr)
 	if pr.Title != "" {
