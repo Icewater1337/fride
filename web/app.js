@@ -3287,6 +3287,31 @@ function orchMessage(m, opts = {}) {
     body.appendChild(md(m.text));
     row.appendChild(body);
   } else row.appendChild(el('div', 'orch-text', m.text));
+  // A question to the owner: its quick answers fill the reply box, and its
+  // background stays collapsed until asked for.
+  if ((m.options || []).length) {
+    const box = el('div', 'orch-options');
+    for (const op of m.options) {
+      const b = el('button', 'chip', op);
+      b.type = 'button';
+      b.title = 'Answer with this';
+      b.addEventListener('click', () => {
+        const input = $(opts.input || '#orch-input');
+        input.value = op;
+        input.focus();
+      });
+      box.appendChild(b);
+    }
+    row.appendChild(box);
+  }
+  if (m.details) {
+    const d = el('details', 'orch-details');
+    d.appendChild(el('summary', null, 'Details'));
+    const body = el('div', 'orch-text md');
+    body.appendChild(md(m.details));
+    d.appendChild(body);
+    row.appendChild(d);
+  }
   if ((m.images || []).length) {
     const imgs = el('div', 'orch-images');
     for (const name of m.images) {
@@ -3527,7 +3552,7 @@ function renderThread(v) {
       // cleared chat takes it along; the message itself is kept on the thread.
       log.appendChild(orchMessage({ role: 'user', text: v.text, time: v.created }, { threads: false }));
     }
-    for (const m of msgs) log.appendChild(orchMessage(m, { threads: false }));
+    for (const m of msgs) log.appendChild(orchMessage(m, { threads: false, input: '#inbox-input' }));
     if (v.status === 'routing') log.appendChild(el('div', 'orch-msg think', 'reading…'));
     if (atBottom || !log.scrollTop) log.scrollTop = log.scrollHeight;
   }
