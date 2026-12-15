@@ -1,6 +1,8 @@
 package server
 
 import (
+	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -135,5 +137,84 @@ func TestEvidenceCheckNeedsCurrentProof(t *testing.T) {
 	commit("more.go")
 	if d := s.evidenceCheck("foo"); d.OK() {
 		t.Fatal("a proof taken before a later commit is stale, not evidence")
+	}
+}
+
+// After the task's pull request merged, evidence cites it by reference and
+// the forge verifies it; a test committed after the merge is no evidence
+// (#373), and the pull request says the branch moved past its merged head.
+func TestEvidenceAfterMerge(t *testing.T) {
+	s, _, _ := testServer(t)
+	if w := do(t, s.guard(s.Routes()), "POST", "/api/tasks", `{"name":"foo","agent":"claude","branch":"feat/w","repos":[{"name":"api","baseRef":"main"}]}`); w.Code != 201 {
+		t.Fatalf("create: %d %s", w.Code, w.Body)
+	}
+	wt := s.cfg.RepoDir("foo", "api")
+	commit := func(name, body string) string {
+		t.Helper()
+		os.WriteFile(filepath.Join(wt, name), []byte(body), 0o644)
+		for _, args := range [][]string{{"add", "-A"}, {"commit", "-qm", name}} {
+			cmd := exec.Command("git", args...)
+			cmd.Dir = wt
+			cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+		}
+		out, _ := exec.Command("git", "-C", wt, "rev-parse", "HEAD").Output()
+		return strings.TrimSpace(string(out))
+	}
+	head := commit("widget_test.go", "package api\n\nfunc TestWidgetRenders(t *testing.T) {}\n")
+	prGit(t, wt, "remote", "add", "origin", "https://github.com/acme/api.git")
+	prGit(t, wt, "update-ref", "refs/remotes/origin/feat/w", "HEAD")
+	url := "https://github.com/acme/api/pull/7"
+	state := "MERGED"
+	run := func(_ context.Context, _ string, _ []string, name string, args ...string) ([]byte, error) {
+		line := name + " " + strings.Join(args, " ")
+		switch {
+		case strings.HasPrefix(line, "gh pr list --head feat/w"):
+			return []byte(`[{"number": 7, "url": "` + url + `", "state": "` + state + `", "headRefName": "feat/w", "headRefOid": "` + head + `"}]`), nil
+		case strings.HasPrefix(line, "gh pr view "+url):
+			return []byte(`{"url": "` + url + `", "state": "` + state + `", "headRefOid": "` + head + `",
+			  "commits": [{"oid": "` + head + `"}], "files": [{"path": "widget_test.go"}]}`), nil
+		}
+		return nil, errors.New("unexpected: " + line)
+	}
+	s.prs.watch.Client.Run = run
+	s.pollPRs(context.Background(), time.Now())
+	yes := true
+	s.cfg.Settings.Review = &settings.Review{TabDisabled: &yes}
+	note(t, s, journal.KindPlan, "- add the widget\n- test it\n- cite the commit\n- cite the file")
+
+	// The agent's #373 move: a fresh test committed after the merge.
+	commit("late_test.go", "package api\n\nfunc TestLate(t *testing.T) {}\n")
+	note(t, s, journal.KindNote, "evidence P1: test TestLate")
+	note(t, s, journal.KindNote, "evidence P2: pr "+url+" test TestWidgetRenders")
+	note(t, s, journal.KindNote, "evidence P3: pr "+url+" commit "+head[:8])
+	note(t, s, journal.KindNote, "evidence P4: pr "+url+" file widget_test.go")
+	d := s.evidenceCheck("foo")
+	if len(d.Missing) != 1 || d.Missing[0].ID != "P1" {
+		t.Fatalf("only the test committed after the merge is missing: %+v", d)
+	}
+	tk, _ := s.st.Get("foo")
+	if prs := s.taskPRs(tk); len(prs) != 1 || prs[0].AfterMerge != 1 || !strings.Contains(prs[0].Summary(), "1 commit(s) after the merge") {
+		t.Fatalf("the branch moved past the merged head: %+v", prs)
+	}
+
+	// References that do not verify: not merged, not in it, another repository.
+	state = "OPEN"
+	if d := s.evidenceCheck("foo"); len(d.Missing) != 4 {
+		t.Fatalf("an open pull request is no evidence: %+v", d)
+	}
+	state = "MERGED"
+	for _, bad := range []string{
+		"pr " + url + " test TestLate",
+		"pr " + url + " file late_test.go",
+		"pr " + url + " commit deadbeef",
+		"pr https://github.com/other/api/pull/7 file widget_test.go",
+	} {
+		if review.CheckEvidence(s.cfg, "foo", []journal.Entry{{Kind: journal.KindPlan, Text: "- x"}, {Kind: journal.KindNote, Text: "evidence P1: " + bad}},
+			review.Changes{}, review.Sources{PR: s.prRef(tk)}).OK() {
+			t.Errorf("%q holds", bad)
+		}
 	}
 }

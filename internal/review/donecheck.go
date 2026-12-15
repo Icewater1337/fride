@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/Icewater1337/fride/internal/config"
+	"github.com/Icewater1337/fride/internal/forge"
 	"github.com/Icewater1337/fride/internal/journal"
 )
 
@@ -59,9 +60,31 @@ func PlanPoints(entries []journal.Entry) []Point {
 	return out
 }
 
+// Sources is what evidence claims are checked against besides the change.
+type Sources struct {
+	// ProofOK says the last proof passed and still describes the trees.
+	ProofOK bool
+	// Heads are, per repository, the commit file and test claims are read
+	// at; HEAD where none is given. Once the task's pull request is merged
+	// it is the merged head: a commit made after the merge is not part of the
+	// change that landed, and so no evidence of it (#373).
+	Heads map[string]string
+	// PR looks up a pull request cited as evidence ("pr <url> ..."): the
+	// task repository it belongs to and what the forge says about it, or
+	// nil when it cannot be verified. Nil: no reference holds.
+	PR func(url string) (repo string, ref *forge.Ref)
+}
+
+func (s Sources) head(repo string) string {
+	if h := s.Heads[repo]; h != "" {
+		return h
+	}
+	return "HEAD"
+}
+
 // CheckEvidence looks for evidence of each plan point in the decision log and the
-// change c, and for weakened tests. proofOK says the last proof passed.
-func CheckEvidence(cfg *config.Config, slug string, entries []journal.Entry, c Changes, proofOK bool) DoneCheck {
+// change c, and for weakened tests.
+func CheckEvidence(cfg *config.Config, slug string, entries []journal.Entry, c Changes, src Sources) DoneCheck {
 	var d DoneCheck
 	covered := map[string]bool{}
 	for _, e := range entries {
@@ -69,7 +92,7 @@ func CheckEvidence(cfg *config.Config, slug string, entries []journal.Entry, c C
 			continue
 		}
 		m := evidenceNote.FindStringSubmatch(e.Text)
-		if m == nil || !evidenceHolds(cfg, slug, strings.TrimSpace(m[2]), c, proofOK) {
+		if m == nil || !evidenceHolds(cfg, slug, strings.TrimSpace(m[2]), c, src) {
 			continue
 		}
 		for _, id := range strings.Split(m[1], ",") {
@@ -89,19 +112,22 @@ func CheckEvidence(cfg *config.Config, slug string, entries []journal.Entry, c C
 
 // evidenceHolds verifies one evidence claim: a file committed in a repo of
 // the task, a test name found in a committed test file of the change, a green
-// proof, or a by-hand note that says how.
-func evidenceHolds(cfg *config.Config, slug, what string, c Changes, proofOK bool) bool {
+// proof, a by-hand note that says how, or a merged pull request that contains
+// the commit, file or test cited.
+func evidenceHolds(cfg *config.Config, slug, what string, c Changes, src Sources) bool {
 	kind, arg, _ := strings.Cut(what, " ")
 	arg = strings.TrimSpace(arg)
 	switch strings.ToLower(strings.TrimSuffix(kind, ":")) {
 	case "check":
-		return proofOK
+		return src.ProofOK
 	case "verified":
 		how, ok := strings.CutPrefix(strings.ToLower(arg), "by hand:")
 		return ok && strings.TrimSpace(how) != ""
+	case "pr":
+		return refHolds(cfg, slug, arg, src)
 	case "file":
 		for _, r := range c.Repos {
-			if arg != "" && !strings.HasPrefix(arg, "-") && gitOK(filepath.Join(cfg.WorkspaceDir(slug), r.Repo), "cat-file", "-e", "HEAD:"+arg) {
+			if arg != "" && !strings.HasPrefix(arg, "-") && gitOK(filepath.Join(cfg.WorkspaceDir(slug), r.Repo), "cat-file", "-e", src.head(r.Repo)+":"+arg) {
 				return true
 			}
 		}
@@ -109,9 +135,57 @@ func evidenceHolds(cfg *config.Config, slug, what string, c Changes, proofOK boo
 		for _, r := range c.Repos {
 			for _, f := range r.Files {
 				if f.Status != "D" && IsTest(f.Path) && arg != "" &&
-					gitOK(filepath.Join(cfg.WorkspaceDir(slug), r.Repo), "grep", "-qF", "-e", arg, "HEAD", "--", f.Path) {
+					gitOK(filepath.Join(cfg.WorkspaceDir(slug), r.Repo), "grep", "-qF", "-e", arg, src.head(r.Repo), "--", f.Path) {
 					return true
 				}
+			}
+		}
+	}
+	return false
+}
+
+// hexSHA is an abbreviated or full commit id.
+var hexSHA = regexp.MustCompile(`^[0-9a-fA-F]{7,40}$`)
+
+// refHolds verifies "<url> commit <sha>", "<url> file <path>" or "<url> test
+// <name>" against the forge: the pull request is merged, on a repository of
+// the task, and lists the commit or file. A test name must be in one of its
+// test files as they are at its head commit, read from the task's clone (a
+// commit id names its content, so the local copy is the forge's).
+func refHolds(cfg *config.Config, slug, arg string, src Sources) bool {
+	f := strings.Fields(arg)
+	if len(f) < 3 || src.PR == nil {
+		return false
+	}
+	url, kind, what := f[0], strings.ToLower(f[1]), strings.Join(f[2:], " ")
+	repo, ref := src.PR(url)
+	if ref == nil || ref.State != forge.Merged {
+		return false
+	}
+	switch kind {
+	case "commit":
+		if !hexSHA.MatchString(what) {
+			return false
+		}
+		for _, cm := range ref.Commits {
+			if strings.HasPrefix(strings.ToLower(cm), strings.ToLower(what)) {
+				return true
+			}
+		}
+	case "file":
+		for _, p := range ref.Files {
+			if p == what {
+				return true
+			}
+		}
+	case "test":
+		if !hexSHA.MatchString(ref.HeadSHA) || strings.HasPrefix(what, "-") {
+			return false
+		}
+		dir := filepath.Join(cfg.WorkspaceDir(slug), repo)
+		for _, p := range ref.Files {
+			if IsTest(p) && gitOK(dir, "grep", "-qF", "-e", what, ref.HeadSHA, "--", p) {
+				return true
 			}
 		}
 	}
@@ -166,7 +240,8 @@ func (d DoneCheck) Instruction() string {
 	}
 	if len(d.Missing) > 0 {
 		id := d.Missing[0].ID
-		fmt.Fprintf(&b, " Commit the file or test, then record it: `fride note note \"evidence %[1]s: file <path>\"`, `\"evidence %[1]s: test <name>\"`, `\"evidence %[1]s: check\"` (after a green `fride proof`), or `\"evidence %[1]s: verified by hand: <how>\"`.", id)
+		fmt.Fprintf(&b, " Commit the file or test, then record it: `fride note note \"evidence %[1]s: file <path>\"`, `\"evidence %[1]s: test <name>\"`, `\"evidence %[1]s: check\"` (after a green `fride proof`), or `\"evidence %[1]s: verified by hand: <how>\"`."+
+			" Once the pull request is merged, change no code: cite what it contains, `\"evidence %[1]s: pr <url> test <name>\"` (or `file <path>`, `commit <sha>`).", id)
 	}
 	if len(d.Weakened) > 0 {
 		b.WriteString(" Restore the tests, or explain with `fride note decision` why they changed, and ask the owner.")
