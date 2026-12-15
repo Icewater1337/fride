@@ -115,6 +115,31 @@ A relay that took the message in from a chat can use the thread number to post
 the summary back into that chat, and to send the answer to a question there
 back with `fride in reply`.
 
+## Questions are short
+
+The sender is asked only what is really theirs to decide: something
+irreversible or destructive, money, other people, secrets, or a matter of
+taste the brief leaves open. What follows from the brief or earlier
+instructions (open or merge a green pull request it asks for, rerun a flaky
+job, merge the base in, resume a stalled agent) is done and reported, not
+asked.
+
+A question is a message whose `text` is the question alone, one or two
+short sentences, at most 280 characters: FrIDE moves anything longer into its
+details, keeping the last sentence that asks something as the question. It
+may also carry:
+
+```
+"options": ["Yes", "No"]     quick answers, at most 6; any other reply works too
+"details": "…"               the background, to show collapsed; never the brief
+```
+
+Both are left out when empty, so a reader that knows only `text` still shows
+a readable question. The UI shows the options as buttons that fill the reply
+box and the details folded away; `FRIDE_TEXT` and the webhook's `text` carry
+the question and its options (`→ Yes · No`), not the details, which are in
+the note's JSON (`messages[].details`).
+
 ## How it behaves
 
 - **Messages queue.** One arriving while the orchestrator is busy waits its
@@ -151,9 +176,11 @@ back with `fride in reply`.
   be stuck once per stall, after that look, and again only if it moves and
   stalls anew.
 - **An agent's question reaches the thread.** When an agent stops on Claude
-  Code's multiple-choice question (AskUserQuestion), the question and its
-  options are passed on to the threads following its task, word for word,
-  once, and the thread waits on its sender (`needs_reply`). The reply is the
+  Code's multiple-choice question (AskUserQuestion), the question is passed on
+  to the threads following its task, once, as a short question with its
+  options' labels as quick answers and the whole of it, word for word with
+  the options' descriptions, in its details; the thread waits on its sender
+  (`needs_reply`). The reply is the
   answer. If the question is answered in FrIDE instead, the thread is told
   that no reply is needed and goes back to following.
 - **Questions are answered as messages.** An answer to Claude Code's

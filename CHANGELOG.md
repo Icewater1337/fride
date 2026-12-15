@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Short questions to the owner: the orchestrator and the agents ask only what is
+  really the owner's (irreversible, money, other people, secrets, taste) and
+  just do and report what follows from the brief. A question's text is at most
+  280 characters, enforced in code (the rest moves to its details); it may
+  carry quick-answer `options` and collapsed `details`. New, optional fields on
+  thread messages, the companion's thread (`options`, `details`) and its
+  `question` webhook (`question`, `options`, `details`); `text` and `question`
+  stay, now short. The web UI shows the options as quick answers and the
+  details collapsed.
 - Every task's guide asks for small commits, one logical change each, pushed to
   the task branch after each one and never to main or another base branch;
   workspaces made earlier get the new wording when FrIDE next starts an agent there.

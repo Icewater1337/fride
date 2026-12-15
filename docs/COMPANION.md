@@ -118,12 +118,20 @@ GET /api/companion/threads/<thread_id>
   "tasks": [ <task>, … ],              every task it went to, as below
   "question": "…",                     what it asks, when status is needs_reply: the
                                        orchestrator's question, or a task agent's own
-                                       multiple-choice question with its options
+                                       multiple-choice question; short (≤ 280 characters)
+  "options": ["Yes", "No"],            with question, when it offers quick answers
+  "details": "…",                      with question, its background: show it collapsed
   "error": "…",                        why the last attempt to read it failed
   "position": 0,                       its place in the queue, 0 when not waiting
-  "messages": [{"role": "user|orchestrator|event|error", "text": "…", "task_id": "…", "ts": "…"}]
+  "messages": [{"role": "user|orchestrator|event|error", "text": "…", "task_id": "…", "ts": "…",
+                "options": […], "details": "…"}]      the last two only on a question
 }
 ```
+
+Show a waiting thread as `question` with `options` as quick answers and
+`details` collapsed. The first message is the sender's own brief: do not show
+it as the question's context. `options` and `details` are left out when empty;
+see [INBOX.md](INBOX.md#questions-are-short).
 
 ### Answer a thread
 
@@ -288,7 +296,10 @@ X-Fride-Signature: sha256=<hex>
   "branch": "feat/proj-42",             when there is a task
   "rationale_path": "/…/proj-42.md",    on done, when the document exists
   "ts": "2026-10-20T13:59:30.97Z",
-  "followups": [ <follow-up>, … ]       on done, when a task of the thread recorded any
+  "followups": [ <follow-up>, … ],      on done, when a task of the thread recorded any
+  "question": "Merge it?",             on question: the short question alone
+  "options": ["Yes", "No"],            on question, when it offers quick answers
+  "details": "…"                       on question, its background, to show collapsed
 }
 ```
 

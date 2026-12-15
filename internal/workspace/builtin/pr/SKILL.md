@@ -64,6 +64,11 @@ request.
   resolution would drop someone else's change or needs a product decision.
 - **It says a person's approval is needed:** tell the user.
 
+Steps the brief already asks for (push, open the pull request, rerun a flaky
+job, merge the base in, merge a green pull request when the brief says so) are
+not questions: do them and report. When something does need the owner, ask in
+one or two short sentences, ideally yes/no, without restating the brief.
+
 Never open a pull request with `gh` or `glab` yourself.
 
 Exception: a repository the workspace guide marks "CI is the proof" (config
