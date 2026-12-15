@@ -105,6 +105,11 @@ func (s *Server) companionNote(n orchestrator.Note) {
 			}
 		}
 	}
+	if ev == companion.EventQuestion {
+		if m := lastQuestion(n.Messages); m != nil {
+			e.Question, e.Options, e.Details = m.Text, m.Options, m.Details
+		}
+	}
 	if ev == companion.EventDone {
 		// Every task the thread went to, not only e.TaskID: done means all of
 		// them were closed, and a follow-up of the first is no less work.
@@ -363,22 +368,47 @@ func (s *Server) threadSummary(v orchestrator.ThreadView) map[string]any {
 		tasks = append(tasks, s.taskSummary(slug))
 	}
 	question := ""
+	var options []string
+	var details string
 	if v.Status == orchestrator.ThreadAsking {
-		for i := len(v.Messages) - 1; i >= 0; i-- {
-			if v.Messages[i].Role == orchestrator.RoleOrchestrator {
-				question = v.Messages[i].Text
-				break
-			}
+		if m := lastQuestion(v.Messages); m != nil {
+			question, options, details = m.Text, m.Options, m.Details
 		}
 	}
 	msgs := []map[string]any{}
 	for _, m := range v.Messages {
-		msgs = append(msgs, map[string]any{"role": m.Role, "text": m.Text, "task_id": m.Task, "ts": m.Time})
+		mm := map[string]any{"role": m.Role, "text": m.Text, "task_id": m.Task, "ts": m.Time}
+		if len(m.Options) > 0 {
+			mm["options"] = m.Options
+		}
+		if m.Details != "" {
+			mm["details"] = m.Details
+		}
+		msgs = append(msgs, mm)
 	}
-	return map[string]any{
+	out := map[string]any{
 		"thread_id": v.ID, "status": v.Status, "task_id": taskID, "tasks": tasks,
 		"question": question, "error": v.Error, "position": v.Position, "messages": msgs,
 	}
+	// Added beside question, which stays the short text old readers show.
+	if len(options) > 0 {
+		out["options"] = options
+	}
+	if details != "" {
+		out["details"] = details
+	}
+	return out
+}
+
+// lastQuestion is the latest thing the orchestrator said, which is what a
+// thread waiting on its sender asks; nil when it said nothing.
+func lastQuestion(msgs []orchestrator.Message) *orchestrator.Message {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Role == orchestrator.RoleOrchestrator {
+			return &msgs[i]
+		}
+	}
+	return nil
 }
 
 func (s *Server) taskSummary(slug string) map[string]any {

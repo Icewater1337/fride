@@ -226,7 +226,7 @@ func (o *Orchestrator) prompt(lead string, obs []Observation) string {
 			"push, open the pull request despite failures that also fail on the base), you " +
 			"nudge yourself with send_to_agent, even in chat mode, and report what you sent. " +
 			"Anything else (a new task, a status, a new agent, a decision beyond the brief) " +
-			"you describe and set needsUser=true.")
+			"you describe and set needsUser=true, as one short question with its options.")
 	}
 	b.WriteString("\n\n")
 

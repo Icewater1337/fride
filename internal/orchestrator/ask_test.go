@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -57,11 +58,26 @@ func TestAnAgentsQuestionIsPassedOnToItsThread(t *testing.T) {
 	if v.Status != ThreadAsking || len(said) != 1 {
 		t.Fatalf("thread %s, said %q", v.Status, said)
 	}
-	for _, want := range []string{"t1's agent asks:", "Git identity: Git has no author identity",
+	// The question is short, its labels are the quick answers, and the rest,
+	// word for word, is in the details.
+	var m Message
+	for _, x := range v.Messages {
+		if x.Role == RoleOrchestrator {
+			m = x
+		}
+	}
+	if !strings.HasPrefix(m.Text, "t1's agent asks:") || !strings.Contains(m.Text, "Which identity") ||
+		len(m.Text) > QuestionMax {
+		t.Fatalf("the question passed on is %q", m.Text)
+	}
+	if !slices.Equal(m.Options, []string{"Use the owner's", "Commit as FrIDE"}) {
+		t.Fatalf("options %q", m.Options)
+	}
+	for _, want := range []string{"Git identity: Git has no author identity",
 		"Which identity should the commit use?", "a) Use the owner's — set user.name",
 		"b) Commit as FrIDE", "passed to the agent as its answer"} {
-		if !strings.Contains(said[0], want) {
-			t.Fatalf("the question passed on is missing %q:\n%s", want, said[0])
+		if !strings.Contains(m.Details, want) {
+			t.Fatalf("the details are missing %q:\n%s", want, m.Details)
 		}
 	}
 	waitFor(t, func() bool { return len(h.noted()) == 1 })

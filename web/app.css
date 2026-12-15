@@ -1448,6 +1448,9 @@ pre.docbody {
   background: var(--bg3); border: 1px solid var(--line); padding: 9px 12px;
   border-radius: 4px var(--radius-lg) var(--radius-lg) var(--radius-lg);
 }
+.orch-options { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.orch-details { margin-top: 6px; font-size: 12.5px; color: var(--dim); }
+.orch-details summary { cursor: pointer; }
 .orch-msg.user { align-self: flex-end; }
 .orch-msg.user .orch-head { justify-content: flex-end; }
 .orch-msg.user .orch-who { color: var(--accent-fg); }
