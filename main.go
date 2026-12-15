@@ -1312,7 +1312,7 @@ func cmdUsage(cfg *config.Config, st *store.Store, args []string) {
 // directory, so an agent inside a worktree needs no arguments beyond the text.
 func cmdNote(cfg *config.Config, st *store.Store, args []string) {
 	if len(args) == 0 {
-		check(fmt.Errorf(`usage: fride note <plan|decision|assumption|issue|note> "<text>" [--why "..."] [--repo <name>] [--path <file>] [--source user]
+		check(fmt.Errorf(`usage: fride note <plan|decision|assumption|issue|note> "<text>" [--why "..."] [--repo <name>] [--path <file>] [--source user] [--task <name>]
        fride note followup "<title>" --why "..." [--repo <name>] [--path <file>]
        fride note ls [task]`))
 	}
@@ -1347,6 +1347,9 @@ func cmdNote(cfg *config.Config, st *store.Store, args []string) {
 	repo, rest := flagValue(rest, "--repo")
 	path, rest := flagValue(rest, "--path")
 	file, rest := flagValue(rest, "--file")
+	// --task records into a task from outside its workspace: evidence for a
+	// merged task, cited from its pull request, needs nothing in the worktree.
+	task, rest := flagValue(rest, "--task")
 	text := ""
 	if len(rest) > 0 {
 		text = rest[0]
@@ -1360,7 +1363,7 @@ func cmdNote(cfg *config.Config, st *store.Store, args []string) {
 			text = text + "\n\n" + string(b)
 		}
 	}
-	t := resolveTask(cfg, st, nil)
+	t := resolveTask(cfg, st, []string{task})
 	// --source beats the environment, which beats the default: the flag is the
 	// agent saying "this one was the user's call" about a single entry.
 	src := journal.SourceAgent

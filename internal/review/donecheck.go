@@ -42,6 +42,10 @@ var (
 	evidenceNote = regexp.MustCompile(`(?is)^\s*evidence\s+(P\d+(?:\s*,\s*P\d+)*)\s*:\s*(.+)$`)
 )
 
+// IsEvidenceNote reports whether text has the shape of an evidence note. It
+// says nothing of whether the evidence holds: CheckEvidence decides that.
+func IsEvidenceNote(text string) bool { return evidenceNote.MatchString(text) }
+
 // PlanPoints are the bullet or numbered lines of the latest plan entry.
 // A task with no plan has no points, and so nothing to check.
 func PlanPoints(entries []journal.Entry) []Point {

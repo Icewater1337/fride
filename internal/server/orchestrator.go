@@ -18,7 +18,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/Icewater1337/fride/internal/agent"
+	"github.com/Icewater1337/fride/internal/journal"
 	"github.com/Icewater1337/fride/internal/orchestrator"
+	"github.com/Icewater1337/fride/internal/review"
 	"github.com/Icewater1337/fride/internal/stack"
 	"github.com/Icewater1337/fride/internal/store"
 	"github.com/Icewater1337/fride/internal/term"
@@ -156,6 +158,17 @@ func (h orchHost) SetStatus(slug, status string) error {
 	}
 	_, err := h.s.setStatus(slug, store.Status(status))
 	return err
+}
+
+func (h orchHost) RecordEvidence(slug, text string) error {
+	if _, err := h.s.st.Get(slug); err != nil {
+		return err
+	}
+	text = strings.TrimSpace(text)
+	if !review.IsEvidenceNote(text) {
+		return fmt.Errorf("not an evidence note: want \"evidence P1: pr <url> test <name>\" and the like, got %q", text)
+	}
+	return journal.Append(h.s.cfg, slug, journal.Entry{Kind: journal.KindNote, Text: text, Source: "orchestrator"})
 }
 
 func (h orchHost) StackUp(slug string) error {

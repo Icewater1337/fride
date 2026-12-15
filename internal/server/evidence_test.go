@@ -190,7 +190,14 @@ func TestEvidenceAfterMerge(t *testing.T) {
 	note(t, s, journal.KindNote, "evidence P1: test TestLate")
 	note(t, s, journal.KindNote, "evidence P2: pr "+url+" test TestWidgetRenders")
 	note(t, s, journal.KindNote, "evidence P3: pr "+url+" commit "+head[:8])
-	note(t, s, journal.KindNote, "evidence P4: pr "+url+" file widget_test.go")
+	// The orchestrator records one itself, without the agent; anything but an
+	// evidence note is refused.
+	if err := (orchHost{s}).RecordEvidence("foo", "fix the bug"); err == nil {
+		t.Fatal("a note that is not evidence was recorded")
+	}
+	if err := (orchHost{s}).RecordEvidence("foo", "evidence P4: pr "+url+" file widget_test.go"); err != nil {
+		t.Fatal(err)
+	}
 	d := s.evidenceCheck("foo")
 	if len(d.Missing) != 1 || d.Missing[0].ID != "P1" {
 		t.Fatalf("only the test committed after the merge is missing: %+v", d)

@@ -99,6 +99,14 @@ func TestNoteFollowupCLI(t *testing.T) {
 	if out, err := fr(ws, "note", "ls"); err != nil || strings.Count(out, "followup") != 2 {
 		t.Errorf("note ls: %v\n%s", err, out)
 	}
+	// From outside any workspace, --task names it: a merged task's evidence
+	// is recorded without touching its worktree.
+	if out, err := fr(root, "note", "note", "evidence P1: pr https://github.com/acme/api/pull/7 test TestX", "--task", "foo"); err != nil {
+		t.Fatalf("note --task: %v\n%s", err, out)
+	}
+	if out, _ := fr(root, "note", "ls", "foo"); !strings.Contains(out, "evidence P1: pr") {
+		t.Errorf("note --task did not reach foo:\n%s", out)
+	}
 	if out, err := fr(root, "rationale", "foo"); err != nil {
 		t.Fatalf("rationale: %v\n%s", err, out)
 	}

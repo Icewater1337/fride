@@ -809,6 +809,8 @@ func describe(a Action) string {
 		return "stop the stack of " + a.Task
 	case ActSetStatus:
 		return a.Task + " → " + strings.ReplaceAll(a.Status, "_", " ")
+	case ActEvidence:
+		return "note in " + a.Task + ": " + a.Text
 	}
 	return a.Kind
 }
@@ -970,6 +972,8 @@ func (o *Orchestrator) act(a Action, tr turn) error {
 		}
 		o.syncWatching()
 		return nil
+	case ActEvidence:
+		return o.host.RecordEvidence(a.Task, a.Text)
 	}
 	return fmt.Errorf("unknown action %q", a.Kind)
 }

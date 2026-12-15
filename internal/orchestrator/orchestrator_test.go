@@ -23,6 +23,7 @@ type fakeHost struct {
 	sent     []string
 	started  []string
 	statuses []string
+	evidence []string
 	resumed  []string
 	obs      map[string]Observation
 	obsErr   map[string]error
@@ -84,6 +85,13 @@ func (f *fakeHost) SetStatus(slug, status string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.statuses = append(f.statuses, slug+"="+status)
+	return nil
+}
+
+func (f *fakeHost) RecordEvidence(slug, text string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.evidence = append(f.evidence, slug+": "+text)
 	return nil
 }
 
@@ -898,4 +906,17 @@ func waitFor(t *testing.T, ok func() bool) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("timed out waiting")
+}
+
+// fride#373: the orchestrator records a merged task's evidence itself.
+func TestRecordEvidenceAction(t *testing.T) {
+	f := &fakeHost{}
+	o := newTestOrch(t, f)
+	a := Action{Kind: ActEvidence, Task: "t1", Text: "evidence P1: pr https://github.com/acme/api/pull/7 test TestX"}
+	if err := o.act(a, turn{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.evidence) != 1 || f.evidence[0] != "t1: "+a.Text {
+		t.Fatalf("recorded %v", f.evidence)
+	}
 }
