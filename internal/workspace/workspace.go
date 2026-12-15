@@ -548,6 +548,14 @@ If you move a branch onto another base (a rebase onto main, a pull request
 aimed at another branch), run ` + "`fride task base <task> <repo> <ref>`" + ` too: the proof
 compares the change with it, and what landed on the old base since would
 otherwise count as this change.
+
+**Once the pull request is merged, the task is closing.** Change no code, and
+commit and push nothing on this branch: the merged change is the work, and
+FrIDE flags any commit after it. If FrIDE asks for evidence of a plan point,
+cite what the merged pull request contains, which FrIDE checks against the
+forge: ` + "`fride note note \"evidence P1: pr <url> test <name>\"`" + ` (or ` + "`file <path>`" + `,
+` + "`commit <sha>`" + `). Never write a new test or file to serve as evidence; work the
+merge left undone is a ` + "`followup`" + `.
 `
 
 // ciSection overrides the pull request rules for repositories configured with
