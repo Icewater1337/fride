@@ -87,6 +87,11 @@ type Message struct {
 	HTML string `json:"html,omitempty"`
 	// Images are the screenshots attached to a user message (attachments.go).
 	Images []string `json:"images,omitempty"`
+	// Options and Details are set on a question to the owner (question.go):
+	// Text is then only the short question, Options the quick answers it
+	// offers, and Details the rest, which readers show collapsed.
+	Options []string `json:"options,omitempty"`
+	Details string   `json:"details,omitempty"`
 }
 
 // state is everything that survives a restart. The conversation itself lives in
@@ -615,10 +620,18 @@ func (o *Orchestrator) think(ctx context.Context, gen int, input string, tr turn
 	if tr.origin != fromInbox {
 		about, unreached = o.mentioned(reply.Say)
 	}
-	o.addTo(RoleOrchestrator, "", reply.Say, about...)
+	if reply.NeedsUser {
+		o.addQuestion("", reply.Say, reply.Options, reply.Details, about...)
+	} else {
+		o.addTo(RoleOrchestrator, "", reply.Say, about...)
+	}
 	var asked []int // the threads a report has a question for
 	for _, r := range reply.Reports {
-		o.addTo(RoleOrchestrator, r.Task, r.Say)
+		if r.NeedsUser {
+			o.addQuestion(r.Task, r.Say, r.Options, r.Details)
+		} else {
+			o.addTo(RoleOrchestrator, r.Task, r.Say)
+		}
 		if r.NeedsUser && strings.TrimSpace(r.Say) != "" {
 			asked = append(asked, o.threadsFor(r.Task)...)
 		}

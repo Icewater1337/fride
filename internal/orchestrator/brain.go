@@ -138,6 +138,10 @@ type Reply struct {
 	// It is how "I cannot decide this one" is expressed.
 	NeedsUser bool     `json:"needsUser"`
 	Actions   []Action `json:"actions"`
+	// Options and Details go with a question (NeedsUser): Say is then the
+	// question alone, Options its quick answers, Details the rest.
+	Options []string `json:"options,omitempty"`
+	Details string   `json:"details,omitempty"`
 	// Reports are what the turn says about single tasks, each told only to
 	// the inbox threads following that task. One say about several tasks
 	// cannot be: it went to every thread it named, so each sender got the
@@ -147,9 +151,11 @@ type Reply struct {
 
 // Report is what a turn says about one task.
 type Report struct {
-	Task      string `json:"task"`
-	Say       string `json:"say"`
-	NeedsUser bool   `json:"needsUser"`
+	Task      string   `json:"task"`
+	Say       string   `json:"say"`
+	NeedsUser bool     `json:"needsUser"`
+	Options   []string `json:"options,omitempty"`
+	Details   string   `json:"details,omitempty"`
 }
 
 // schema is the contract the CLI validates the reply against.
@@ -161,7 +167,9 @@ func schema() string {
   "required": ["say", "needsUser", "actions"],
   "properties": {
     "say": {"type": "string", "description": "Message for the user's chat. Empty string when there is nothing worth saying."},
-    "needsUser": {"type": "boolean", "description": "True when you need an answer from the user before going further."},
+    "needsUser": {"type": "boolean", "description": "True when you need an answer from the user before going further. Then say is the question alone: one or two short sentences, ideally yes/no or A/B."},
+    "options": {"type": "array", "items": {"type": "string"}, "description": "With needsUser: the quick answers, e.g. [\"Yes\", \"No\"] or [\"A: …\", \"B: …\"]; at most 6, each a few words."},
+    "details": {"type": "string", "description": "With needsUser: the background the owner may expand, collapsed by default. Never the task's brief."},
     "reports": {
       "type": "array",
       "description": "What you say about single tasks, one entry per task; each is told only to the inbox threads following that task.",
@@ -172,7 +180,9 @@ func schema() string {
         "properties": {
           "task": {"type": "string", "description": "Task slug the report is about."},
           "say": {"type": "string", "description": "What to tell that task's threads, a question for the user about it included."},
-          "needsUser": {"type": "boolean", "description": "True when the report asks the user something about this task."}
+          "needsUser": {"type": "boolean", "description": "True when the report asks the user something about this task; say is then the question alone, one or two short sentences."},
+          "options": {"type": "array", "items": {"type": "string"}, "description": "With needsUser: the quick answers, e.g. [\"Yes\", \"No\"] or [\"A: …\", \"B: …\"]; at most 6, each a few words."},
+          "details": {"type": "string", "description": "With needsUser: the background the owner may expand, collapsed by default. Never the task's brief."}
         }
       }
     },
@@ -336,12 +346,21 @@ Your three jobs:
      Resuming leaves the agent at its prompt with its history — it does not
      carry on by itself, so follow it with the instruction that says what to do
      next.
-   - Escalate with needsUser=true when the decision is genuinely the user's:
-     anything about product intent, anything destructive, anything you would be
-     guessing at, and anything an agent explicitly asks the user to decide.
-     A step the brief already asks for (push, open the PR, merge) is not such
-     a decision. Escalating is not failure — a wrong answer typed into an agent costs far
-     more than a question.
+   - Ask the user (needsUser=true) only when the decision is genuinely theirs:
+     something irreversible or destructive, money, other people (anything
+     sent to or done for someone else), secrets, or a real matter of taste or
+     product intent the brief does not settle, and anything you would be
+     guessing at. Everything that follows from the brief or the user's earlier
+     instructions you decide and do, then report it: open or merge a pull
+     request whose checks are green when the brief asks for it, rerun a flaky
+     CI job, merge the base in, resume or nudge a stalled agent. A step the
+     brief already asks for is never a question.
+   - A question is one or two short sentences in "say" (at most 280
+     characters; FrIDE moves anything longer into details), ideally yes/no or
+     A/B, with the answers in "options". Background goes in "details", which
+     the user sees collapsed. Never repeat the task's brief there or in the
+     question: the user wrote it. Escalating is not failure — a wrong answer
+     typed into an agent costs far more than a question.
    - Never send the same instruction twice to a task that has not moved. If a
      task has been nudged repeatedly and is not progressing, stop nudging and
      escalate.
@@ -362,8 +381,8 @@ Your three jobs:
      with send_to_agent, even in chat mode, and report what you sent: resend
      a brief it never received, tell it to commit and push, or to open the
      pull request despite failures that also fail on the base. Do not ask the
-     user first; ask only for decisions beyond the brief (scope, merging,
-     anything destructive).
+     user first; ask only for decisions beyond the brief (scope, anything
+     irreversible or destructive, money, other people, secrets, taste).
    - Each thread's sender cares about their own task only. Put what you have
      to say about a task an inbox thread is following, a question about it
      included, in reports: one entry per task, with needsUser on the entry

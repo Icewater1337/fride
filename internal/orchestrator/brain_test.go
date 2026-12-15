@@ -13,7 +13,8 @@ func TestPromptSendsAgentsBackToFinishTheirBrief(t *testing.T) {
 	for _, want := range []string{
 		"Hold it to its brief",
 		"Send it back to do the steps still missing",
-		"A step the brief already asks for (push, open the PR, merge) is not such",
+		"A step the\n     brief already asks for is never a question",
+		"rerun a flaky\n     CI job",
 	} {
 		if !strings.Contains(systemPrompt, want) {
 			t.Errorf("system prompt lacks %q", want)

@@ -941,6 +941,11 @@ func renderNote(t Thread, msgs []Message) string {
 		switch m.Role {
 		case RoleOrchestrator:
 			b.WriteString("\n" + m.Text)
+			// The details stay out: the note is what a phone shows; they are
+			// in the thread and in the note's JSON.
+			if len(m.Options) > 0 {
+				b.WriteString("\n→ " + strings.Join(m.Options, " · "))
+			}
 		case RoleError:
 			b.WriteString("\n⚠ " + m.Text)
 		default:
