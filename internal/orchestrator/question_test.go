@@ -23,6 +23,20 @@ func TestSplitQuestion(t *testing.T) {
 		t.Fatalf("the report was lost: %q", rest)
 	}
 
+	// A dot in a version or a URL does not end a sentence (#322).
+	pad := strings.Repeat("Report line. ", 30)
+	if q, _ := splitQuestion(pad + "Should I bump coder/websocket to 1.8.16?"); q != "Should I bump coder/websocket to 1.8.16?" {
+		t.Fatalf("version: question %q", q)
+	}
+	q, rest = splitQuestion(pad + "Should I rerun the failed job? See https://github.com/o/r/pull/1/checks?tab=all")
+	if q != "Should I rerun the failed job?" || !strings.HasSuffix(rest, "checks?tab=all") {
+		t.Fatalf("url: question %q, rest %q", q, rest)
+	}
+	// A question still too short to be one falls back to the word cut.
+	if q, _ := splitQuestion(pad + "Ok?"); !strings.HasSuffix(q, "…") {
+		t.Fatalf("short fragment kept: %q", q)
+	}
+
 	// No question that fits: cut at a word, whole text kept in the rest.
 	long := strings.Repeat("wörd ", 100)
 	q, rest = splitQuestion(long)

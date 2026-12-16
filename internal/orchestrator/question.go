@@ -19,9 +19,10 @@ const QuestionMax = 280
 
 // optionsMax and optionMax bound the quick answers a question offers.
 const (
-	optionsMax = 6
-	optionMax  = 80
-	detailsMax = 16 << 10
+	questionMin = 15 // a shorter "last sentence" falls back to the word cut
+	optionsMax  = 6
+	optionMax   = 80
+	detailsMax  = 16 << 10
 )
 
 // splitQuestion is text cut to a question that fits QuestionMax, and the
@@ -33,9 +34,18 @@ func splitQuestion(text string) (q, rest string) {
 	if len(text) <= QuestionMax {
 		return text, ""
 	}
-	if end := strings.LastIndex(text, "?"); end >= 0 {
-		start := strings.LastIndexAny(text[:end], ".!?\n") + 1
-		if s := strings.TrimSpace(text[start : end+1]); s != "" && len(s) <= QuestionMax {
+	end := len(text) - 1
+	for end >= 0 && !(text[end] == '?' && sentenceEnd(text, end)) {
+		end--
+	}
+	if end >= 0 {
+		start := end - 1
+		for start >= 0 && !(text[start] == '\n' || strings.IndexByte(".!?", text[start]) >= 0 && sentenceEnd(text, start)) {
+			start--
+		}
+		start++
+		// A fragment this short is a cut gone wrong, not the question (#322).
+		if s := strings.TrimSpace(text[start : end+1]); len(s) >= questionMin && len(s) <= QuestionMax {
 			return s, strings.TrimSpace(text[:start] + text[end+1:])
 		}
 	}
@@ -47,6 +57,13 @@ func splitQuestion(text string) (q, rest string) {
 		cut = sp
 	}
 	return strings.TrimSpace(text[:cut]) + "…", text
+}
+
+// sentenceEnd reports whether the mark at text[i] ends a sentence: whitespace
+// or the end of the text follows it, so a dot in a version, a file name or a
+// URL does not.
+func sentenceEnd(text string, i int) bool {
+	return i+1 == len(text) || strings.IndexByte(" \t\r\n", text[i+1]) >= 0
 }
 
 // cleanOptions drops empty and repeated options and bounds the rest.
