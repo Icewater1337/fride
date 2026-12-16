@@ -94,3 +94,21 @@ func TestBrakeProofRepoErrorUsesRepoSetting(t *testing.T) {
 		t.Fatalf("stallBrake: false was ignored: %q", out)
 	}
 }
+
+// A repo whose only failure is pre-existing is not the failing one: the repo
+// that really failed picks the settings, and only its output counts (#321).
+func TestBrakeProofSkipsPreExisting(t *testing.T) {
+	off := false
+	cfg := &config.Config{StateDir: t.TempDir(), Settings: &settings.Settings{
+		Repos: map[string]*settings.Repo{"a": {MergeSafety: &settings.MergeSafety{StallBrake: &off}}},
+	}}
+	proof := func(aOut string) review.Proof {
+		return review.Proof{Repos: []review.ProofRepo{
+			{Repo: "a", Checks: []review.Check{{Kind: "test", Command: "go test", Output: aOut, PreExisting: true}}},
+			{Repo: "b", Checks: []review.Check{{Kind: "build", Command: "go build", Output: "undefined: x"}}},
+		}}
+	}
+	if out := brakeOutput(t, cfg, proof("--- FAIL: TestOld 1"), proof("--- FAIL: TestOld 2")); !strings.Contains(out, "NOT CONVERGING") {
+		t.Fatalf("b's failure should reach the brake, with a's pre-existing output left out of the fingerprint: %q", out)
+	}
+}

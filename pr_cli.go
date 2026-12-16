@@ -155,7 +155,7 @@ func brakeProof(cfg *config.Config, slug string, p review.Proof) {
 			parts = append(parts, r.Repo, r.Err)
 		}
 		for _, c := range r.Checks {
-			if !c.OK {
+			if !c.OK && !c.PreExisting { // a pre-existing failure is not this proof's, as in passed()
 				parts = append(parts, r.Repo, c.Kind, c.Part, c.Command, tailLines(c.Output, 20))
 			}
 		}
