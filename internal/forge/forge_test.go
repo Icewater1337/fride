@@ -783,3 +783,23 @@ func TestGitHubLogsPastTheCapAreFetchedLater(t *testing.T) {
 		}
 	}
 }
+
+// A cited pull request must be on the task's repository, by the URL given and
+// by the URL the forge answers for.
+func TestRefStaysOnTheTasksRepository(t *testing.T) {
+	answer := `{"url": "https://github.com/other/api/pull/7", "state": "MERGED", "headRefOid": "abc1234"}`
+	c := Client{Run: func(_ context.Context, _ string, _ []string, _ string, _ ...string) ([]byte, error) {
+		return []byte(answer), nil
+	}}
+	tg := Target{Kind: GitHub, Host: "github.com", Project: "acme/api"}
+	if _, err := c.Ref(context.Background(), tg, "https://github.com/other/api/pull/7"); err == nil {
+		t.Error("a URL of another repository was looked up")
+	}
+	if _, err := c.Ref(context.Background(), tg, "https://github.com/acme/api/pull/7"); err == nil {
+		t.Error("an answer for another repository was taken")
+	}
+	answer = `{"url": "https://github.com/acme/api/pull/7", "state": "MERGED", "headRefOid": "abc1234", "files": [{"path": "a_test.go"}]}`
+	if r, err := c.Ref(context.Background(), tg, "https://github.com/acme/api/pull/7"); err != nil || r.State != Merged || len(r.Files) != 1 {
+		t.Errorf("ref = %+v, %v", r, err)
+	}
+}

@@ -473,6 +473,11 @@ func (c Client) Ref(ctx context.Context, t Target, prURL string) (*Ref, error) {
 	if err := json.Unmarshal(out, &g); err != nil {
 		return nil, fmt.Errorf("gh pr view: %v", err)
 	}
+	// The forge's own answer names the repository too: a cited URL that gh
+	// reads differently from githubRepo must not reach another project's PR.
+	if h, rp := githubRepo(g.URL); !strings.EqualFold(h, t.Host) || !strings.EqualFold(rp, t.Project) {
+		return nil, fmt.Errorf("gh pr view %s answered for %s, not %s/%s", prURL, g.URL, t.Host, t.Project)
+	}
 	r := &Ref{URL: g.URL, State: Closed, HeadSHA: g.HeadRefOid}
 	switch strings.ToUpper(g.State) {
 	case "OPEN":
