@@ -429,3 +429,67 @@ func githubTrust(association, login, prAuthor string) Trust {
 	}
 	return Trust{Doubt: noWriteAccess}
 }
+
+// Ref is what the forge says about a pull request that evidence cites by
+// reference (review.CheckEvidence): whether it merged, its head commit, and
+// the commits and files it contains.
+type Ref struct {
+	URL     string
+	State   string
+	HeadSHA string
+	Commits []string
+	Files   []string
+}
+
+// Ref looks up the pull request at prURL, which must be on t's repository:
+// evidence may cite only the task's own repositories. GitHub only for now; on
+// GitLab the lookup fails, and a reference that cannot be verified is no
+// evidence.
+// shortcut: gh pr view lists at most 100 files and 250 commits; a cited file
+// beyond that does not verify. Page through the REST API if that bites.
+func (c Client) Ref(ctx context.Context, t Target, prURL string) (*Ref, error) {
+	if t.Kind != GitHub {
+		return nil, fmt.Errorf("pull requests cited as evidence are verified on GitHub only, not %q", t.Kind)
+	}
+	host, repo := githubRepo(prURL)
+	if repo == "" || !strings.EqualFold(host, t.Host) || !strings.EqualFold(repo, t.Project) {
+		return nil, fmt.Errorf("%s is not a pull request of %s/%s", prURL, t.Host, t.Project)
+	}
+	out, err := c.Run(ctx, t.Dir, t.Env, "gh", "pr", "view", prURL, "--json", "url,state,headRefOid,commits,files")
+	if err != nil {
+		return nil, err
+	}
+	var g struct {
+		URL        string `json:"url"`
+		State      string `json:"state"`
+		HeadRefOid string `json:"headRefOid"`
+		Commits    []struct {
+			Oid string `json:"oid"`
+		} `json:"commits"`
+		Files []struct {
+			Path string `json:"path"`
+		} `json:"files"`
+	}
+	if err := json.Unmarshal(out, &g); err != nil {
+		return nil, fmt.Errorf("gh pr view: %v", err)
+	}
+	// The forge's own answer names the repository too: a cited URL that gh
+	// reads differently from githubRepo must not reach another project's PR.
+	if h, rp := githubRepo(g.URL); !strings.EqualFold(h, t.Host) || !strings.EqualFold(rp, t.Project) {
+		return nil, fmt.Errorf("gh pr view %s answered for %s, not %s/%s", prURL, g.URL, t.Host, t.Project)
+	}
+	r := &Ref{URL: g.URL, State: Closed, HeadSHA: g.HeadRefOid}
+	switch strings.ToUpper(g.State) {
+	case "OPEN":
+		r.State = Open
+	case "MERGED":
+		r.State = Merged
+	}
+	for _, cm := range g.Commits {
+		r.Commits = append(r.Commits, cm.Oid)
+	}
+	for _, f := range g.Files {
+		r.Files = append(r.Files, f.Path)
+	}
+	return r, nil
+}

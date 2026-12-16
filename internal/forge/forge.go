@@ -99,6 +99,12 @@ type PR struct {
 	// whether they were read at all: an empty list is only "none" then.
 	Threads     []Thread `json:"threads,omitempty"`
 	ThreadsRead bool     `json:"threadsRead,omitempty"`
+
+	// AfterMerge counts the commits on the task's branch past a merged pull
+	// request's head: work done after the task was over, which the merged
+	// change does not contain. Set by the server from the worktree, never by
+	// a lookup.
+	AfterMerge int `json:"afterMerge,omitempty"`
 }
 
 // Check is one failed CI check (a GitLab job).
@@ -380,6 +386,9 @@ func (p *PR) Summary() string {
 		if len(facts) > 0 {
 			b.WriteString(": " + strings.Join(facts, ", "))
 		}
+	}
+	if p.State == Merged && p.AfterMerge > 0 {
+		fmt.Fprintf(&b, ", but the branch has %d commit(s) after the merge", p.AfterMerge)
 	}
 	b.WriteString(" — " + p.URL)
 	return b.String()

@@ -211,6 +211,10 @@ type Host interface {
 	Finished() []TaskInfo
 	CreateTask(NewTask) (TaskInfo, error)
 	SetStatus(slug, status string) error
+	// RecordEvidence adds an evidence note ("evidence P1: ...") to the task's
+	// decision log, so a merged task's evidence needs nothing of its agent.
+	// The note is checked like any other when the task moves to Done.
+	RecordEvidence(slug, text string) error
 	StackUp(slug string) error
 	StackDown(slug string) error
 	// StartAgent opens a FRESH agent session in the task's workspace, beside any

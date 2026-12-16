@@ -2,6 +2,9 @@ package server
 
 import (
 	"context"
+	"os/exec"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -153,10 +156,30 @@ func (s *Server) taskPRs(t *store.Task) []forge.PR {
 	var out []forge.PR
 	for _, r := range t.Repos {
 		if pr := s.prs.watch.Get(prKey(t.Slug, r.Name)); pr != nil {
-			out = append(out, *pr)
+			p := *pr
+			if p.State == forge.Merged {
+				p.AfterMerge = commitsAfter(s.cfg.RepoDir(t.Slug, r.Name), p.HeadSHA)
+			}
+			out = append(out, p)
 		}
 	}
 	return out
+}
+
+// commitsAfter counts the commits HEAD has that sha lacks: what was committed
+// on a branch after its pull request merged at sha. Not knowing (a head the
+// clone does not have, as after the forge updated the branch itself) is 0:
+// a warning that cannot be backed is not raised.
+func commitsAfter(dir, sha string) int {
+	if sha == "" || strings.HasPrefix(sha, "-") {
+		return 0
+	}
+	out, err := exec.Command("git", "-C", dir, "rev-list", "--count", sha+"..HEAD").Output()
+	if err != nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(strings.TrimSpace(string(out)))
+	return n
 }
 
 // prBadge is a pull request as a board card shows it: small, since the board

@@ -116,6 +116,7 @@ const (
 	ActStackUp     = "stack_up"
 	ActStackDown   = "stack_down"
 	ActSetStatus   = "set_status"
+	ActEvidence    = "record_evidence"
 	ActPanelUpsert = "ui_panel_upsert"
 	ActPanelRemove = "ui_panel_remove"
 	ActInline      = "ui_inline"
@@ -123,7 +124,7 @@ const (
 
 var actionKinds = []string{
 	ActCreateTask, ActSendToAgent, ActStartAgent, ActResumeAgent, ActStackUp,
-	ActStackDown, ActSetStatus,
+	ActStackDown, ActSetStatus, ActEvidence,
 	ActPanelUpsert, ActPanelRemove, ActInline,
 }
 
@@ -195,7 +196,7 @@ func schema() string {
         "properties": {
           "kind": {"type": "string", "enum": ` + string(kinds) + `},
           "task": {"type": "string", "description": "Task slug the action applies to."},
-          "text": {"type": "string", "description": "For send_to_agent: the instruction to type into that task's agent."},
+          "text": {"type": "string", "description": "For send_to_agent: the instruction to type into that task's agent. For record_evidence: the evidence note, \"evidence P1: pr <url> test <name>\"."},
           "why": {"type": "string", "description": "One short line on why, shown to the user."},
           "name": {"type": "string", "description": "For create_task: the task name."},
           "repos": {"type": "array", "items": {"type": "object", "additionalProperties": false,
@@ -327,6 +328,14 @@ Your three jobs:
      review is not approved: a change whose review tier needs a person's
      approval stays out of Done until one gives it, so report that it waits for
      them.
+   - A task whose pull request is MERGED is closing: its agent changes no
+     code, commits and pushes nothing. When set_status done is refused for
+     missing evidence, record it yourself from the merged pull request with
+     record_evidence {task, text: "evidence P1: pr <url> test <name>"} (or
+     file <path>, commit <sha>; one note per point, several points "P1, P3"),
+     which FrIDE checks against the forge; never send the agent to write or
+     commit something new as evidence. A PR line saying the branch has
+     commits after the merge is for the user to decide on: report it.
    - An agent that is still producing output is working. Leave it alone and say
      nothing.
    - An agent STOPPED ON A CONFIRMATION is a different thing from one waiting at

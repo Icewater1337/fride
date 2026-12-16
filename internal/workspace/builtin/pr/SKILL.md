@@ -76,6 +76,11 @@ Exception: a repository the workspace guide marks "CI is the proof" (config
 and opens a draft; watch CI until green, fix failures, and ready or merge
 only as the guide says for that repository (`agentMerge`).
 
+Once the pull request is merged, the task is closing: change no code, and
+commit and push nothing. Evidence FrIDE asks for then cites the merged pull
+request: `fride note note "evidence P1: pr <url> test <name>"` (or
+`file <path>`, `commit <sha>`).
+
 ## 3. Report
 
 For each repository: the pull request's link and what is left for the user.

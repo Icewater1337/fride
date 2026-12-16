@@ -601,3 +601,31 @@ func TestStallBrakeOff(t *testing.T) {
 		t.Fatalf("typed %d, stalled %d", n, stalledMessages(o))
 	}
 }
+
+// fride#373: a merged pull request puts the task in its closing state. The
+// agent is told once to change nothing and cite the merge as evidence; a
+// branch that moved past the merged head is reported, not typed. What was
+// told about the open pull request is dropped, the closing keys kept.
+func TestMergedPullRequestClosesTheTask(t *testing.T) {
+	pr := failingCI("aaaaaaaa1")
+	sent := map[string]prSent{"ci " + pr.URL: {Sig: "x"}}
+	pr.State, pr.CI, pr.Failed = forge.Merged, "", nil
+	todo, drop := prPlan(pr, sent)
+	if len(drop) != 1 || drop[0] != "ci "+pr.URL {
+		t.Fatalf("drop = %v, want the CI key", drop)
+	}
+	if len(todo) != 1 || todo[0].note || !strings.Contains(todo[0].text, "Do not change code, commit or push") ||
+		!strings.Contains(todo[0].text, "evidence P1: pr "+pr.URL) {
+		t.Fatalf("todo = %+v, want the closing instruction", todo)
+	}
+	sent = map[string]prSent{todo[0].key: {Sig: todo[0].sig}}
+	pr.AfterMerge = 2
+	todo, drop = prPlan(pr, sent)
+	if len(drop) != 0 || len(todo) != 2 || !todo[1].note || !strings.Contains(todo[1].text, "2 commit(s)") {
+		t.Fatalf("todo = %+v, drop = %v: want the moved branch noted, the closing key kept", todo, drop)
+	}
+	pr.State = forge.Closed
+	if todo, _ := prPlan(pr, nil); len(todo) != 0 {
+		t.Fatalf("a closed, unmerged pull request closes nothing: %+v", todo)
+	}
+}

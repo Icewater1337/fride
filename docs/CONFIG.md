@@ -586,6 +586,27 @@ task's agent. A task with no plan has no points and is not held.
 A move to Done **by hand** from the board is never blocked: it succeeds and
 shows the same message as a warning.
 
+**After the task's pull request is merged** the task is closing: its agent is
+told, once, to change no code and to commit and push nothing, and evidence
+cites the merged change instead of anything new:
+
+```bash
+fride note note "evidence P1: pr https://github.com/org/api/pull/12 test TestWidgetRenders"
+fride note note "evidence P2: pr https://github.com/org/api/pull/12 file docs/widget.md"
+fride note note "evidence P3: pr https://github.com/org/api/pull/12 commit 1a2b3c4d"
+fride note note "evidence P1: ..." --task <name>   # from outside the workspace
+```
+
+A reference is checked against the forge, never trusted: the pull request must
+be merged, on a repository of the task, and list the commit or file; a test
+name must be in one of its test files as they are at its head commit. The
+orchestrator records such notes itself (its `record_evidence` action), so the
+agent need not touch the workspace. `file` and `test` evidence is read at the
+merged head too, so a commit made after the merge is no evidence. Commits on the
+branch past the merged head are flagged on the pull request's line (board,
+orchestrator) and reported once to whoever follows the task; the owner decides
+what becomes of them. Only GitHub pull requests can be cited for now.
+
 ```json
 "evidence": { "enabled": true, "weakenedTests": true }
 ```
