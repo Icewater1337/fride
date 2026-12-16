@@ -544,3 +544,55 @@ func TestProofLetsThroughFailuresTheBaseHasToo(t *testing.T) {
 		t.Fatalf("an unrecognised failure should fail the proof: %+v", p)
 	}
 }
+
+// baseFails sets up dir with main's test output being base and the change's
+// being head, both printed by the returned test command.
+func baseFails(t *testing.T, dir, base, head string) string {
+	t.Helper()
+	gitT(t, dir, "switch", "-q", "main")
+	write(t, dir, "fails.txt", base)
+	gitT(t, dir, "add", "-A")
+	gitT(t, dir, "commit", "-qm", "a test that fails")
+	gitT(t, dir, "switch", "-q", "work")
+	gitT(t, dir, "reset", "-q", "--hard", "main")
+	write(t, dir, "fails.txt", head)
+	gitT(t, dir, "commit", "-qam", "change")
+	return "cat fails.txt; test ! -s fails.txt"
+}
+
+// A package that fails without naming a test is not the base's failing test
+// in that package: its tests no longer ran at all (#320).
+func TestProofPackageFailureIsNotPreExisting(t *testing.T) {
+	base := "--- FAIL: TestOld (0.01s)\nFAIL\texample.com/pkg/foo\t0.01s\n"
+	for name, head := range map[string]string{
+		"build failed": "pkg/foo/bar_test.go:3:1: syntax error\nFAIL\texample.com/pkg/foo [build failed]\n",
+		"setup failed": "FAIL\texample.com/pkg/foo [setup failed]\n",
+		"package only": "FAIL\texample.com/pkg/foo\t0.01s\n",
+		"panic":        "--- FAIL: TestOld (0.01s)\npanic: boom\nFAIL\texample.com/pkg/foo\t0.01s\n",
+		"second pkg":   base + "FAIL\texample.com/pkg/bar\t0.01s\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := repo(t)
+			test := baseFails(t, dir, base+"FAIL\texample.com/pkg/bar\t0.01s\npanic: boom\n", head)
+			p := TakeProof(context.Background(), []Target{target(dir, "", test)}, nil)
+			if p.OK || p.Repos[0].Checks[0].PreExisting {
+				t.Fatalf("%s should fail the proof: %+v", name, p)
+			}
+		})
+	}
+}
+
+// A run that timed out is never pre-existing, whatever its partial output
+// named (#320).
+func TestProofTimeoutIsNotPreExisting(t *testing.T) {
+	old := proofTimeout
+	proofTimeout = time.Second
+	defer func() { proofTimeout = old }()
+	dir := repo(t)
+	out := "--- FAIL: TestOld (0.01s)\nFAIL\texample.com/pkg/foo\t0.01s\n"
+	baseFails(t, dir, out, out+"x\n")
+	p := TakeProof(context.Background(), []Target{target(dir, "", "cat fails.txt; exec sleep 30")}, nil)
+	if c := p.Repos[0].Checks[0]; p.OK || c.PreExisting || c.Err == "" {
+		t.Fatalf("a run that timed out should fail the proof: %+v", p)
+	}
+}

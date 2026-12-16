@@ -46,6 +46,12 @@ type Event struct {
 	Branch        string    `json:"branch,omitempty"`
 	RationalePath string    `json:"rationale_path,omitempty"`
 	TS            time.Time `json:"ts"`
+	// Question, Options and Details, on question only, are what the thread
+	// asks: the short question, the quick answers it offers, and the
+	// background to show collapsed. Text still carries the question too.
+	Question string   `json:"question,omitempty"`
+	Options  []string `json:"options,omitempty"`
+	Details  string   `json:"details,omitempty"`
 	// Followups, on done only, is the work the thread's tasks found but left
 	// out, for the companion to turn into new tickets; absent when none.
 	Followups []Followup `json:"followups,omitempty"`

@@ -127,6 +127,9 @@ type chatMessage struct {
 	Text string    `json:"text"`
 	Task string    `json:"task"`
 	Time time.Time `json:"time"`
+	// Options and Details come with a question to the owner.
+	Options []string `json:"options"`
+	Details string   `json:"details"`
 }
 
 // printMessages prints the last error, if any, and the last tail messages
@@ -144,5 +147,11 @@ func printMessages(errText string, msgs []chatMessage, tail int) {
 			who += " " + m.Task
 		}
 		fmt.Printf("\n%s %s\n%s\n", m.Time.Format("15:04"), who, m.Text)
+		if len(m.Options) > 0 {
+			fmt.Println("→ " + strings.Join(m.Options, " · "))
+		}
+		if m.Details != "" {
+			fmt.Println("(details hidden; the web UI or the JSON API shows them)")
+		}
 	}
 }

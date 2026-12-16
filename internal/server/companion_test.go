@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -251,8 +252,10 @@ func TestCompanionWebhookOnThreadNews(t *testing.T) {
 	}
 	progress := note("needs_reply", "feat-two's agent is still working")
 	progress.Asks = false
+	ask := note("needs_reply", "which one?")
+	ask.Messages[0].Options, ask.Messages[0].Details = []string{"A", "B"}, "the background"
 	start := time.Now()
-	for _, n := range []orchestrator.Note{note("active", "started feat-two"), note("needs_reply", "which one?"), progress, note("done", "finished")} {
+	for _, n := range []orchestrator.Note{note("active", "started feat-two"), ask, progress, note("done", "finished")} {
 		if err := (orchHost{s}).Notify(n); err != nil {
 			t.Fatal(err)
 		}
@@ -267,8 +270,37 @@ func TestCompanionWebhookOnThreadNews(t *testing.T) {
 			if e.Event != ev || e.ThreadID != 3 || e.TaskID != "feat-two" || e.Branch == "" || e.TS.IsZero() {
 				t.Fatalf("event %d = %+v, want %s", i, e, ev)
 			}
+			// The question event carries the question's parts; no other does.
+			asks := ev == companion.EventQuestion
+			if asks != (e.Question == "which one?" && len(e.Options) == 2 && e.Details == "the background") ||
+				!asks && (e.Question != "" || e.Options != nil || e.Details != "") {
+				t.Fatalf("event %d = %+v: question fields wrong", i, e)
+			}
 		case <-time.After(5 * time.Second):
 			t.Fatalf("event %d (%s) never arrived", i, ev)
 		}
+	}
+}
+
+// A thread waiting on its sender shows the short question, its quick answers
+// and the collapsed details as their own fields; the brief stays a message.
+func TestCompanionThreadSummaryCarriesTheQuestionsParts(t *testing.T) {
+	s, _, _ := testServer(t)
+	v := orchestrator.ThreadView{Thread: orchestrator.Thread{ID: 4, Status: orchestrator.ThreadAsking},
+		Messages: []orchestrator.Message{
+			{Role: orchestrator.RoleUser, Text: "the long brief"},
+			{Role: orchestrator.RoleOrchestrator, Text: "Merge it?", Options: []string{"Yes", "No"}, Details: "why"},
+		}}
+	out := s.threadSummary(v)
+	if out["question"] != "Merge it?" || !slices.Equal(out["options"].([]string), []string{"Yes", "No"}) ||
+		out["details"] != "why" {
+		t.Fatalf("summary %v", out)
+	}
+	if msgs := out["messages"].([]map[string]any); msgs[0]["options"] != nil || msgs[1]["details"] != "why" {
+		t.Fatalf("messages %v", msgs)
+	}
+	v.Status = orchestrator.ThreadActive
+	if out := s.threadSummary(v); out["question"] != "" || out["options"] != nil || out["details"] != nil {
+		t.Fatalf("a thread not asking has a question: %v", out)
 	}
 }

@@ -65,7 +65,8 @@ func (o *Orchestrator) relayQuestions(obs []Observation) {
 			continue // nobody outside to ask; the brain has the question
 		}
 		if _, ok := o.st.Asked[slug]; !ok {
-			o.addTo(RoleOrchestrator, slug, askText(slug, q.Questions))
+			text, options := askText(slug, q.Questions)
+			o.addQuestion(slug, text, options, renderQuestions(q.Questions)+askHint)
 			o.asking(threads)
 			if o.st.Asked == nil {
 				o.st.Asked = map[string]asked{}
@@ -127,15 +128,25 @@ func (o *Orchestrator) unask(slug string, rec asked, running bool, now time.Time
 		"No reply is needed.", slug, why), ids...)
 }
 
-// askText is a question as its thread's sender reads it.
-func askText(slug string, qs []agent.Question) string {
-	var b strings.Builder
-	b.WriteString(slug + "'s agent asks:\n")
-	b.WriteString(renderQuestions(qs))
-	b.WriteString("Reply with an option, or in your own words; your reply is passed to the agent " +
-		"as its answer.")
-	return b.String()
+// askText is a question as its thread's sender reads it: the agent's first
+// question, short, with its options' labels as the quick answers. All of it,
+// descriptions included, goes in the details.
+func askText(slug string, qs []agent.Question) (string, []string) {
+	q := qs[0]
+	short, _ := splitQuestion(q.Text) // the whole of it is in the details
+	text := slug + "'s agent asks: " + short
+	if len(qs) > 1 {
+		return text + fmt.Sprintf(" (and %d more, in the details)", len(qs)-1), nil
+	}
+	var options []string
+	for _, op := range q.Options {
+		options = append(options, op.Label)
+	}
+	return text, options
 }
+
+const askHint = "Reply with an option, or in your own words; your reply is passed to the agent " +
+	"as its answer."
 
 // renderQuestions lays out questions with their options, numbered.
 func renderQuestions(qs []agent.Question) string {

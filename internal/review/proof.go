@@ -83,6 +83,9 @@ type Check struct {
 	// PreExisting marks a failed test run whose every failure also fails on
 	// the base commit: not the change's doing, so it does not fail the proof.
 	PreExisting bool `json:"preExisting,omitempty"`
+	// comparable is set when the whole output's failures can be matched with
+	// the base's (comparable); judged before Output is cut to its end.
+	comparable bool
 }
 
 // Target is one repository of a task to prove: its worktree, its base, and
@@ -151,8 +154,8 @@ func checksFor(t Target, files []string) (steps []step, uncovered []string) {
 const proofFile = "proof.json"
 
 // proofTimeout bounds one command: a full build or test suite, with whatever
-// install the command starts with.
-const proofTimeout = 20 * time.Minute
+// install the command starts with. A var so a test can shorten it.
+var proofTimeout = 20 * time.Minute
 
 // LoadProof reads the last proof. A task never proven has a zero one.
 //
@@ -260,7 +263,7 @@ func TakeProof(ctx context.Context, targets []Target, progress io.Writer) Proof 
 			fmt.Fprintf(progress, "%s %s: %s\n", t.Name, label, c.command)
 			ch := runCheck(ctx, t.Dir, c.kind, c.command)
 			ch.Part = c.part
-			if !ch.OK && c.kind == "test" && len(ch.Failures) > 0 {
+			if !ch.OK && c.kind == "test" && ch.Err == "" && ch.comparable {
 				fmt.Fprintf(progress, "  %s; running it on the base %s, to tell what the change broke from what was broken already\n",
 					ch.verdict(), short(mb))
 				ch.PreExisting = alsoOnBase(ctx, t.Dir, mb, c.command, ch.Failures)
@@ -356,6 +359,34 @@ func failureNames(output string) []string {
 	return names
 }
 
+// brokenRe finds output where a package failed as a whole: its build or
+// setup failed, or it panicked (also how `go test -timeout` ends).
+var brokenRe = regexp.MustCompile(`(?m)^panic:|^FAIL[ \t]+\S+ \[(?:build|setup) failed\]`)
+
+// comparable reports whether a failed run's output names its failures
+// well enough to match them with the base's: nothing failed as a whole, at
+// least one test is named, and every Go package line follows a named test
+// failure of that package. When unsure, it is not: a package that fails
+// without naming a test has stopped running its tests, so a failing test in
+// it on the base says nothing (#320).
+func comparable(output string) bool {
+	if brokenRe.MatchString(output) {
+		return false
+	}
+	named, any := false, false
+	for _, m := range failureRe.FindAllStringSubmatch(output, -1) {
+		if m[2] == "" {
+			named, any = true, true
+			continue
+		}
+		if !named {
+			return false // a package line with no test failure of its own
+		}
+		named = false
+	}
+	return any
+}
+
 // alsoOnBase runs command on the base commit, in a worktree of its own, and
 // reports whether every one of failed fails there too. Anything else — the
 // base passes, cannot be checked out, or fails differently — leaves the
@@ -399,6 +430,7 @@ func runCheck(ctx context.Context, dir, kind, command string) Check {
 	// Names from output that was cut could miss a failure the change caused.
 	if err != nil && !out.cut {
 		c.Failures = failureNames(out.String())
+		c.comparable = comparable(out.String())
 	}
 	switch ee, isExit := err.(*exec.ExitError); {
 	case ctx.Err() == context.DeadlineExceeded:
