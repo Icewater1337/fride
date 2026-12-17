@@ -176,8 +176,10 @@ func (o Options) rand(sha string) func() float64 {
 }
 
 // readChange reads what merging sha would land: paths, added lines and commit
-// messages through git in the task's worktree (which has the commit: it is
-// what the agent pushed), and the description through the forge tool.
+// messages through git in the task's worktree, and the description through
+// the forge tool. The worktree has sha when the agent pushed it, but not when
+// the forge made it (gh pr update-branch, glab mr rebase): then it is fetched,
+// with the base, which moved too. Still missing after that, it is an error.
 func readChange(ctx context.Context, c forge.Client, t forge.Target, pr *forge.PR, sha string) (Change, error) {
 	git := func(args ...string) (string, error) {
 		b, err := c.Run(ctx, t.Dir, t.Env, "git", args...)
@@ -186,6 +188,20 @@ func readChange(ctx context.Context, c forge.Client, t forge.Target, pr *forge.P
 	base := "origin/" + pr.Base
 	var ch Change
 	var err error
+	if _, err = git("cat-file", "-e", sha+"^{commit}"); err != nil {
+		if _, err = git("fetch", "--quiet", "origin", pr.Base, sha); err != nil {
+			// A forge that will not serve a bare SHA serves the pull request's head ref.
+			ref := fmt.Sprintf("pull/%d/head", pr.Number)
+			if t.Kind == forge.GitLab {
+				ref = fmt.Sprintf("merge-requests/%d/head", pr.Number)
+			}
+			_, _ = git("fetch", "--quiet", "origin", pr.Base, ref)
+		}
+		// The ref may have moved past sha; only sha itself is ever judged.
+		if _, err = git("cat-file", "-e", sha+"^{commit}"); err != nil {
+			return ch, fmt.Errorf("commit %s is not in the worktree, even after a fetch", short(sha))
+		}
+	}
 	var paths, diff string
 	if paths, err = git("diff", "--name-only", base+"..."+sha); err != nil {
 		return ch, err
