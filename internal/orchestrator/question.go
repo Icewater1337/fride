@@ -19,10 +19,9 @@ const QuestionMax = 280
 
 // optionsMax and optionMax bound the quick answers a question offers.
 const (
-	questionMin = 15 // a shorter "last sentence" falls back to the word cut
-	optionsMax  = 6
-	optionMax   = 80
-	detailsMax  = 16 << 10
+	optionsMax = 6
+	optionMax  = 80
+	detailsMax = 16 << 10
 )
 
 // splitQuestion is text cut to a question that fits QuestionMax, and the
@@ -40,12 +39,16 @@ func splitQuestion(text string) (q, rest string) {
 	}
 	if end >= 0 {
 		start := end - 1
+		end = closed(text, end) - 1 // "**Merge it?**" is shown whole
 		for start >= 0 && !(text[start] == '\n' || strings.IndexByte(".!?", text[start]) >= 0 && sentenceEnd(text, start)) {
 			start--
 		}
-		start++
-		// A fragment this short is a cut gone wrong, not the question (#322).
-		if s := strings.TrimSpace(text[start : end+1]); len(s) >= questionMin && len(s) <= QuestionMax {
+		if start < 0 || text[start] == '\n' {
+			start++
+		} else {
+			start = closed(text, start) // past the previous sentence's own closers
+		}
+		if s := strings.TrimSpace(text[start : end+1]); len(s) <= QuestionMax {
 			return s, strings.TrimSpace(text[:start] + text[end+1:])
 		}
 	}
@@ -60,10 +63,21 @@ func splitQuestion(text string) (q, rest string) {
 }
 
 // sentenceEnd reports whether the mark at text[i] ends a sentence: whitespace
-// or the end of the text follows it, so a dot in a version, a file name or a
-// URL does not.
+// or the end of the text follows it and any closing characters after it, so
+// a dot in a version, a file name or a URL does not, but "it?**" does.
 func sentenceEnd(text string, i int) bool {
-	return i+1 == len(text) || strings.IndexByte(" \t\r\n", text[i+1]) >= 0
+	j := closed(text, i)
+	return j == len(text) || strings.IndexByte(" \t\r\n", text[j]) >= 0
+}
+
+// closed is the index just past the mark at text[i] and the closing
+// characters (quotes, brackets, emphasis) that follow it.
+func closed(text string, i int) int {
+	i++
+	for i < len(text) && strings.IndexByte(")]\"'*_`", text[i]) >= 0 {
+		i++
+	}
+	return i
 }
 
 // cleanOptions drops empty and repeated options and bounds the rest.

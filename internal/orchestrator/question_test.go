@@ -32,9 +32,24 @@ func TestSplitQuestion(t *testing.T) {
 	if q != "Should I rerun the failed job?" || !strings.HasSuffix(rest, "checks?tab=all") {
 		t.Fatalf("url: question %q, rest %q", q, rest)
 	}
-	// A question still too short to be one falls back to the word cut.
-	if q, _ := splitQuestion(pad + "Ok?"); !strings.HasSuffix(q, "…") {
-		t.Fatalf("short fragment kept: %q", q)
+
+	// Closing characters after the mark, and short questions, still end it (#325).
+	body := strings.Repeat("The build passed and the report goes on. ", 8)
+	for _, want := range []string{
+		"**Should I merge it?**",
+		"Proceed?",
+		"OK to merge?",
+		`"Should I merge it?"`,
+		"(Should I merge it?)",
+		"Should I run `go test`?",
+	} {
+		q, rest := splitQuestion(body + want)
+		if q != want || rest != strings.TrimSpace(body) {
+			t.Fatalf("%s: question %q, rest %q", want, q, rest)
+		}
+	}
+	if q, _ := splitQuestion(body + `He said "done." Merge it?`); q != "Merge it?" {
+		t.Fatalf("after a closed sentence: question %q", q)
 	}
 
 	// No question that fits: cut at a word, whole text kept in the rest.
