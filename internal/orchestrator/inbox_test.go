@@ -1032,16 +1032,17 @@ func TestLoadKeepsPreUpgradeThreadsFollowing(t *testing.T) {
 	if err := os.WriteFile(o.path, []byte(state), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// New already started the monitor loop, which reads o.st under o.mu.
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	o.load()
 	for i, want := range []bool{true, true, false, false} {
 		if got := o.st.Threads[i].Follow; got != want {
 			t.Errorf("thread %d follow = %v, want %v", i+1, got, want)
 		}
 	}
-	o.mu.Lock()
 	o.finish("t1", errors.New("task t1 is closed"))
 	o.finish("t2", errors.New("task t2 is closed"))
-	o.mu.Unlock()
 	if s := o.st.Threads[0].Status; s != ThreadDone {
 		t.Errorf("old active thread = %s after its task closed, want done", s)
 	}
