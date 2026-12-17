@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -292,19 +293,30 @@ type openPR struct{ url, body, ref string }
 // exists after all, creating a second fails with the tool's own message.
 func (f Forge) find(ctx context.Context, dir string, env []string, branch string) (openPR, bool) {
 	if f.Kind == "glab" {
-		out, err := runIn(ctx, dir, env, f.bin(), "mr", "view", branch, "-F", "json")
+		// Not `glab mr view <branch>`: once a merged or closed merge request
+		// shares the branch name, it asks for an id and fails, and a second
+		// one would be created. The open one is updated by its id for the
+		// same reason.
+		out, err := runIn(ctx, dir, env, f.bin(), "mr", "list", "--source-branch", branch, "-F", "json")
 		if err != nil {
 			return openPR{}, false
 		}
-		var v struct {
-			WebURL      string `json:"web_url"`
-			Description string `json:"description"`
-			State       string `json:"state"`
+		var list []struct {
+			IID          int    `json:"iid"`
+			WebURL       string `json:"web_url"`
+			Description  string `json:"description"`
+			State        string `json:"state"`
+			SourceBranch string `json:"source_branch"`
 		}
-		if json.Unmarshal([]byte(out), &v) != nil || v.State != "opened" || v.WebURL == "" {
+		if json.Unmarshal([]byte(out), &list) != nil {
 			return openPR{}, false
 		}
-		return openPR{url: v.WebURL, body: v.Description, ref: branch}, true
+		for _, m := range list {
+			if m.State == "opened" && m.SourceBranch == branch && m.WebURL != "" {
+				return openPR{url: m.WebURL, body: m.Description, ref: strconv.Itoa(m.IID)}, true
+			}
+		}
+		return openPR{}, false
 	}
 	out, err := runIn(ctx, dir, env, f.bin(), "pr", "view", branch, "--json", "url,body,state")
 	if err != nil {

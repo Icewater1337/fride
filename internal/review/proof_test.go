@@ -378,6 +378,45 @@ func TestPROpensAndUpdatesItsPullRequest(t *testing.T) {
 	}
 }
 
+// fakeGlab holds an open merge request (!8) and a merged one (!3) for the
+// same branch, as when a branch name is used again. Like glab, `mr view` then
+// asks for an id, and `mr list` lists only the open one; the merged one is in
+// the list too, should a glab ever list all states.
+const fakeGlab = `#!/bin/sh
+d="$(dirname "$0")"
+echo "$*" >> "$d/log"
+case "$1 $2" in
+"mr view")
+  echo 'You must select a merge request: merge request ID number required. Possible matches: !8 (work) !3 (work)' >&2; exit 1;;
+"mr list")
+  printf '[{"iid":3,"state":"merged","source_branch":"work","web_url":"https://forge.example/o/api/-/merge_requests/3","description":"old"},'
+  printf '{"iid":8,"state":"opened","source_branch":"work","web_url":"https://forge.example/o/api/-/merge_requests/8","description":"the description"}]';;
+"mr update") ;;
+*) echo "unexpected: $*" >&2; exit 2;;
+esac
+`
+
+func TestPRUpdatesTheOpenMergeRequestWhenAMergedOneSharesItsBranch(t *testing.T) {
+	dir, _, _, fdir := forgeT(t)
+	bin := filepath.Join(fdir, "glab")
+	if err := os.WriteFile(bin, []byte(fakeGlab), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f := Forge{Kind: "glab", Bin: bin}
+	res, err := OpenPR(context.Background(), testCfg(t), "t1", []Target{target(dir, "", "true")},
+		PROptions{Body: "What this does.", Forge: func(string) Forge { return f }})
+	if err != nil {
+		t.Fatalf("the open merge request should be found and updated: %v", err)
+	}
+	if res.Proof.PR == nil || res.Proof.PR.Links[0].URL != "https://forge.example/o/api/-/merge_requests/8" {
+		t.Errorf("the record should name the open merge request: %+v", res.Proof.PR)
+	}
+	log := readFile(t, filepath.Join(fdir, "log"))
+	if !strings.Contains(log, "mr update 8 --description What this does.") || strings.Contains(log, "mr create") {
+		t.Errorf("!8 should be updated by its id, and nothing created:\n%s", log)
+	}
+}
+
 func TestPRTitlesANewPullRequestByTheLastCommit(t *testing.T) {
 	dir, _, f, fdir := forgeT(t)
 	cfg := testCfg(t)
