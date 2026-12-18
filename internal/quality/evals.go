@@ -296,10 +296,19 @@ func gatherVotes(cfg *config.Config, set *evalFile, t *store.Task) bool {
 		for i, prev := range set.Cases {
 			if prev.ID == cs.ID {
 				cs.Added = prev.Added
+				// The base the review was made against: once the branch was
+				// merged by a merge commit or fast-forward and the base
+				// fetched, the merge-base is the head itself (#334).
+				if prev.Base != "" {
+					cs.Base = prev.Base
+				}
 				set.Cases[i], replaced = cs, true
 			}
 		}
 		if !replaced {
+			if cs.Base == cs.Head {
+				continue // an empty diff: nothing to replay the votes on
+			}
 			set.Cases = append(set.Cases, cs)
 		}
 		changed = true
