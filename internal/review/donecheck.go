@@ -206,6 +206,11 @@ func weakenedTests(c Changes) []string {
 	var out []string
 	for _, r := range c.Repos {
 		for _, f := range r.Files {
+			// A rename out of the test paths drops the test from the run, like a delete.
+			if f.OldPath != "" && IsTest(f.OldPath) && !IsTest(f.Path) {
+				out = append(out, r.Repo+"/"+f.OldPath+" is moved out of the tests (to "+f.Path+")")
+				continue
+			}
 			if !IsTest(f.Path) {
 				continue
 			}

@@ -36,3 +36,22 @@ func TestWeakenedTests(t *testing.T) {
 		t.Fatalf("%v", got)
 	}
 }
+
+// A test moved out of the test paths leaves the test run like a deleted one.
+func TestWeakenedTestsMovedOut(t *testing.T) {
+	c := Changes{Repos: []RepoChanges{{Repo: "api", Files: []File{
+		{Path: "api_test.go.off", OldPath: "api_test.go", Status: "R"},
+		{Path: "old/x.py", OldPath: "tests/x.py", Status: "R"},
+		{Path: "gone_test.go", Status: "D"},
+		{Path: "b_test.go", OldPath: "a_test.go", Status: "R"}, // still a test
+	}}}}
+	got := weakenedTests(c)
+	want := []string{
+		"api/api_test.go is moved out of the tests (to api_test.go.off)",
+		"api/tests/x.py is moved out of the tests (to old/x.py)",
+		"api/gone_test.go is deleted",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("%q", got)
+	}
+}
