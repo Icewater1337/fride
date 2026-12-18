@@ -18,6 +18,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -430,6 +431,13 @@ func snapshot(cfg *config.Config, t *store.Task, r store.TaskRepo) (*Change, err
 	if err != nil || mb == "" {
 		return nil, fmt.Errorf("%s: no merge-base with %s", r.Name, base)
 	}
+	if mb == head {
+		// Merged by a merge commit or fast-forward, and the base fetched
+		// since: the merge-base is the head itself (#333).
+		if mb = mergedStart(wt, branch, base, head); mb == "" {
+			return nil, nil
+		}
+	}
 	commits, err := ownCommits(wt, mb, head)
 	if err != nil || len(commits) == 0 {
 		return nil, err
@@ -439,6 +447,33 @@ func snapshot(cfg *config.Config, t *store.Task, r store.TaskRepo) (*Change, err
 		Identity: t.GitIdentity, Seen: time.Now()}
 	c.PatchID = diffPatchID(wt, mb, head)
 	return c, nil
+}
+
+// mergedStart is where the own commits of a branch already on its base
+// begin, "" when that cannot be told. FrIDE keeps no base commit per task,
+// so it reads the reflogs: the branch's says the agent committed on it at
+// all (one that only moved along its base is no change), and the base's has
+// the base as it was before the merge. git merge-base --fork-point reads the
+// same reflog, but takes the merge-base with every entry, which is the head
+// again once the merge was fetched.
+func mergedStart(dir, branch, base, head string) string {
+	msgs, _ := git(dir, "log", "--walk-reflogs", "--format=%gs", "refs/heads/"+branch, "--")
+	if !slices.ContainsFunc(strings.Split(msgs, "\n"), func(m string) bool { return strings.HasPrefix(m, "commit") }) {
+		return ""
+	}
+	entries, _ := git(dir, "log", "--walk-reflogs", "--format=%H", base, "--")
+	seen := map[string]bool{head: true, "": true}
+	for _, e := range strings.Split(entries, "\n") {
+		if seen[e] {
+			continue
+		}
+		seen[e] = true
+		if _, err := git(dir, "merge-base", "--is-ancestor", e, head); err == nil {
+			return e
+		}
+	}
+	log.Printf("quality: %s is already on %s, and %s's reflog has no earlier commit of it: not recorded", branch, base, base)
+	return ""
 }
 
 // fetchBases fetches each base once. A failure is a note, not an error: the
