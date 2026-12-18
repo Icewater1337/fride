@@ -275,3 +275,66 @@ func TestOnlyOneReplayRunsAtATime(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// #334: once the voted task's branch merges by a merge commit and the base
+// is fetched, merge-base(base, head) is the head itself. The votes case keeps
+// the base the review was made against, and a new one with an empty diff is
+// not stored.
+func TestAVotesCaseKeepsItsBaseAfterTheTaskMerges(t *testing.T) {
+	f := newFx(t)
+	voted := f.task("voted", "feat/voted", map[string]string{"auth.go": authGo})
+	head := gitT(t, f.cfg.RepoDir(voted.Slug, "api"), nil, "rev-parse", "HEAD")
+	votedTask(t, f, "voted", head)
+	f.refresh()
+	before := byKind(mustCases(t, f))[KindVotes]
+	if before == nil || before.Base == "" || before.Base == head {
+		t.Fatalf("the votes case before the merge: %+v", before)
+	}
+
+	f.mergePR("feat/voted", 21)
+	f.refresh()
+	if after := byKind(mustCases(t, f))[KindVotes]; after == nil || after.Base != before.Base {
+		t.Errorf("the merge moved the votes case's base from %s: %+v", before.Base, after)
+	}
+
+	// A task first gathered after its merge has nothing to replay on.
+	late := f.task("late", "feat/late", map[string]string{"late.go": "package api\n\n// Late is voted on after its merge.\nvar late = true\n"})
+	lateHead := gitT(t, f.cfg.RepoDir(late.Slug, "api"), nil, "rev-parse", "HEAD")
+	f.mergePR("feat/late", 22)
+	gitT(t, f.main, nil, "fetch", "-q", "origin")
+	votedTask(t, f, "late", lateHead)
+	for _, c := range mustCases(t, f) {
+		if c.Slug == "late" {
+			t.Errorf("a votes case with Base == Head was stored: %+v", c)
+		}
+	}
+
+	// One written with Base == Head before the fix stays on disk, and is
+	// not replayed.
+	set, err := loadEvals(f.cfg)
+	if err != nil || len(set.Cases) != 1 {
+		t.Fatalf("eval set: %+v %v", set, err)
+	}
+	set.Cases[0].Base = set.Cases[0].Head
+	if err := atomicfile.WriteJSON(evalsPath(f.cfg), set, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reviewer = review.ReplayAI })
+	reviewer = fakeReviewer(nil)
+	run, err := RunEvals(t.Context(), f.cfg, f.st, EvalOptions{Bin: "unused", Max: 10})
+	if err != nil || len(run.Cases) != 0 {
+		t.Errorf("an empty-diff case was replayed: %+v %v", run, err)
+	}
+	if kept := byKind(mustCases(t, f))[KindVotes]; kept == nil || kept.Base != kept.Head {
+		t.Errorf("the old entry was rewritten: %+v", kept)
+	}
+}
+
+func mustCases(t *testing.T, f *fx) []*Case {
+	t.Helper()
+	cases, err := Gather(f.cfg, f.st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cases
+}

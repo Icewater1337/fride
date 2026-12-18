@@ -505,3 +505,59 @@ func TestARevertOrFixMergedWithAMergeCommitCarriesItsDiff(t *testing.T) {
 		t.Errorf("the revert's lines come from the merge's first-parent diff: %+v", c.Reverted[0])
 	}
 }
+
+// #333: a change first looked at after it merged by a merge commit or a
+// fast-forward, the base fetched since, has the head as its merge-base. It
+// is still enrolled, with its own commits, and recorded as merged; a branch
+// that only moved along its base is not a change.
+func TestAChangeFirstSeenAfterItsMergeIsRecorded(t *testing.T) {
+	f := newFx(t)
+	f.task("merged", "feat/merged", map[string]string{"auth.go": authGo})
+	ff := f.task("ff", "feat/ff", map[string]string{"ff.go": "package api\n\n// FastPath skips the queue.\nvar fastPathEnabled = true\n"},
+		map[string]string{"ff2.go": "package api\n\n// SlowPath is the queue.\nvar slowPathEnabled = true\n"})
+	kept := f.task("kept", "feat/kept", map[string]string{"kept.go": "package api\n\n// Kept before deletion.\nvar kept = true\n"})
+	idle := f.task("idle", "feat/idle")
+	reset := f.task("reset", "feat/reset", map[string]string{"dropped.go": "package api\n\n// Dropped is abandoned work.\nvar dropped = true\n"})
+
+	f.sync()
+	gitT(t, f.forge, nil, "merge", "-q", "--ff-only", "origin/feat/ff")
+	f.push()
+	merge := f.mergePR("feat/merged", 40)
+	f.mergePR("feat/kept", 41)
+	// The idle task's branch catches up with its base, with nothing of its own.
+	gitT(t, f.main, nil, "fetch", "-q", "origin")
+	gitT(t, f.cfg.RepoDir(idle.Slug, "api"), nil, "merge", "-q", "--ff-only", "origin/main")
+	// The reset task committed, then dropped its work for its base, which
+	// moved on again and was fetched.
+	gitT(t, f.cfg.RepoDir(reset.Slug, "api"), nil, "reset", "-q", "--hard", "origin/main")
+	f.commit(map[string]string{"other.go": "package api\n\n// Other is someone else's work.\nvar other = true\n"}, "Other work", time.Time{})
+	gitT(t, f.main, nil, "fetch", "-q", "origin")
+
+	// Keep, at deletion, before any refresh enrolled it.
+	Keep(f.cfg, f.st, kept.Slug)
+	if c := f.change("kept"); len(c.Commits) != 1 || c.MergeBase == c.Head {
+		t.Errorf("Keep of a merged task: %+v", c)
+	}
+
+	res := f.refresh()
+	if res.Enrolled != 2 {
+		t.Errorf("the merged and the fast-forwarded change are enrolled, the idle and the reset branch are not: %+v", res)
+	}
+	if c := f.change("merged"); len(c.Commits) != 1 || c.Merged == nil || c.Merged.How != "merge" ||
+		c.Merged.Commit != merge || c.Merged.PR != "#40" {
+		t.Errorf("a merge commit: %+v %+v", c, c.Merged)
+	}
+	head := gitT(t, f.cfg.RepoDir(ff.Slug, "api"), nil, "rev-parse", "HEAD")
+	if c := f.change("ff"); len(c.Commits) != 2 || c.Merged == nil || c.Merged.How != "fast-forward" || c.Merged.Commit != head {
+		t.Errorf("a fast-forward: %+v %+v", c, c.Merged)
+	}
+	if c := f.change("kept"); c.Merged == nil || c.Merged.PR != "#41" {
+		t.Errorf("the kept change is found merged: %+v", c.Merged)
+	}
+	changes, _, _ := Load(f.cfg)
+	for _, c := range changes {
+		if c.Slug == "idle" || c.Slug == "reset" {
+			t.Errorf("a branch with nothing of its own on it was enrolled: %+v", c)
+		}
+	}
+}

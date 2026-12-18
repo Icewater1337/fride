@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -167,6 +168,9 @@ func RunEvals(ctx context.Context, cfg *config.Config, st *store.Store, opt Eval
 	if err != nil {
 		return nil, err
 	}
+	// A case stored with Base == Head (#334, before it was fixed) is an
+	// empty diff: replaying it costs a reviewer call and scores nothing.
+	cases = slices.DeleteFunc(cases, func(c *Case) bool { return c.Base == c.Head })
 	past, _ := Runs(cfg)
 	pick := Pick(cases, past, opt.Max)
 	run := &Run{Started: time.Now(), Left: len(cases) - len(pick), Cases: []CaseResult{}}
