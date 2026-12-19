@@ -460,14 +460,19 @@ func snapshot(cfg *config.Config, t *store.Task, r store.TaskRepo) (*Change, err
 func mergedStart(dir, branch, base, head string) string {
 	refl, _ := git(dir, "log", "--walk-reflogs", "--format=%H %gs", "refs/heads/"+branch, "--")
 	made := map[string]bool{}
+	var shas []string
 	for _, l := range strings.Split(refl, "\n") {
 		if sha, msg, _ := strings.Cut(l, " "); strings.HasPrefix(msg, "commit") {
 			made[sha] = true
+			shas = append(shas, sha)
 		}
 	}
 	if len(made) == 0 {
 		return ""
 	}
+	// A rebase (FrIDE's on stack start, or the agent's) leaves copies of
+	// those commits on the branch, with new shas: they match by patch-id (#338).
+	madePatch := logPatchIDs(dir, 0, append([]string{"--no-walk", "--ignore-missing"}, shas...)...).byPatch
 	entries, _ := git(dir, "log", "--walk-reflogs", "--format=%H", base, "--")
 	seen := map[string]bool{head: true, "": true}
 	for _, e := range strings.Split(entries, "\n") {
@@ -481,6 +486,11 @@ func mergedStart(dir, branch, base, head string) string {
 		own, _ := git(dir, "rev-list", e+".."+head)
 		if slices.ContainsFunc(strings.Split(own, "\n"), func(c string) bool { return made[c] }) {
 			return e
+		}
+		for _, pid := range logPatchIDs(dir, 0, e+".."+head).byCommit {
+			if madePatch[pid] != "" {
+				return e
+			}
 		}
 		break // an older entry only adds more of the base
 	}
