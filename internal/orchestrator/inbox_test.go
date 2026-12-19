@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Icewater1337/fride/internal/agent"
 )
 
 // newStubOrch builds an orchestrator whose brain answers every turn with reply.
@@ -335,6 +337,9 @@ func TestInboxSendsAreGuardedLikeTheLoops(t *testing.T) {
 	}
 	if _, sent, _ := h.counts(); sent != maxUnansweredNudges {
 		t.Fatalf("sent %d, want the budget of %d: nobody is watching an inbox turn", sent, maxUnansweredNudges)
+	}
+	if !o.Snapshot().Awaiting {
+		t.Fatal("a silent agent's refused send must ask the user")
 	}
 }
 
@@ -1048,5 +1053,27 @@ func TestLoadKeepsPreUpgradeThreadsFollowing(t *testing.T) {
 	}
 	if s := o.st.Threads[1].Status; s != ThreadDone {
 		t.Errorf("old companion thread = %s after its task closed, want done", s)
+	}
+}
+
+// An inbox send to a task nobody follows is answered without the loop ever
+// looking at it: the answers restore its patience all the same (#339).
+func TestInboxSendsToAnAnsweringTaskAreNotRefused(t *testing.T) {
+	h := newFakeHost()
+	o := newTestOrch(t, h)
+	h.turns = map[string][]agent.Turn{}
+	for i := 0; i <= maxUnansweredNudges; i++ {
+		reply := Reply{Actions: []Action{{Kind: ActSendToAgent, Task: "t1", Text: fmt.Sprintf("message %d", i)}}}
+		o.apply(reply, turn{origin: fromInbox})
+		h.mu.Lock()
+		h.turns["t1"] = append(h.turns["t1"], agent.Turn{UUID: fmt.Sprint(i), Role: "assistant",
+			Text: "done", Time: time.Now().Add(time.Millisecond)})
+		h.mu.Unlock()
+	}
+	if _, sent, _ := h.counts(); sent != maxUnansweredNudges+1 {
+		t.Fatalf("sent %d, want all %d: the agent answered each one", sent, maxUnansweredNudges+1)
+	}
+	if o.Snapshot().Awaiting {
+		t.Fatal("awaiting set though nobody was asked anything")
 	}
 }
