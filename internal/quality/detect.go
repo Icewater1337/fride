@@ -104,7 +104,7 @@ func ownCommits(dir, mb, head string) ([]Commit, error) {
 		sha, subj, _ := strings.Cut(l, "\x1f")
 		commits = append(commits, Commit{SHA: sha, Subject: subj})
 	}
-	pids := logPatchIDs(dir, mb+".."+head, 0)
+	pids := logPatchIDs(dir, 0, mb+".."+head)
 	for i := range commits {
 		commits[i].PatchID = pids.byCommit[commits[i].SHA]
 	}
@@ -118,16 +118,16 @@ type patchIDs struct {
 	order    map[string]int    // a commit's place in the log, 0 the newest
 }
 
-// logPatchIDs reads the patch-id of every non-merge commit in rng. limit
+// logPatchIDs reads the patch-id of every non-merge commit revs name. limit
 // caps how far back it reads; 0 is no cap.
-func logPatchIDs(dir, rng string, limit int) patchIDs {
+func logPatchIDs(dir string, limit int, revs ...string) patchIDs {
 	p := patchIDs{byCommit: map[string]string{}, byPatch: map[string]string{}, order: map[string]int{}}
 	args := []string{"-c", "core.quotepath=off", "log", "-p", "--no-show-signature", "--no-merges", "--pretty=medium",
 		"--no-decorate", "--no-color", "--no-ext-diff", "--no-textconv"}
 	if limit > 0 {
 		args = append(args, "--max-count="+strconv.Itoa(limit))
 	}
-	patch, err := gitRaw(context.Background(), dir, nil, append(args, rng)...)
+	patch, err := gitRaw(context.Background(), dir, nil, append(args, revs...)...)
 	if err != nil || patch == "" {
 		return p
 	}
@@ -320,7 +320,7 @@ func (s *scanner) mergeOf(c *Change) *Merge {
 
 	pids, ok := s.pids[c.MergeBase]
 	if !ok {
-		pids = logPatchIDs(s.dir, c.MergeBase+".."+s.base, scanLimit)
+		pids = logPatchIDs(s.dir, scanLimit, c.MergeBase+".."+s.base)
 		s.pids[c.MergeBase] = pids
 	}
 	if sha := pids.byPatch[c.PatchID]; c.PatchID != "" && sha != "" {

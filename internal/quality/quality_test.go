@@ -561,3 +561,35 @@ func TestAChangeFirstSeenAfterItsMergeIsRecorded(t *testing.T) {
 		}
 	}
 }
+
+// #338: a branch rebased onto its base before the merge holds rebased
+// copies of its commits; the reflog's commit entries hold the old shas. It
+// is still recorded, by merge commit and by fast-forward.
+func TestARebasedChangeFirstSeenAfterItsMergeIsRecorded(t *testing.T) {
+	f := newFx(t)
+	merged := f.task("rebased", "feat/rebased", map[string]string{"auth.go": authGo})
+	ff := f.task("rebased-ff", "feat/rebased-ff", map[string]string{"ff.go": "package api\n\n// FastPath skips the queue.\nvar fastPathEnabled = true\n"})
+	f.commit(map[string]string{"other.go": "package api\n\n// Other is someone else's work.\nvar other = true\n"}, "Other work", time.Time{})
+	for _, tk := range []*store.Task{merged, ff} {
+		wt := f.cfg.RepoDir(tk.Slug, "api")
+		gitT(t, wt, nil, "fetch", "-q", "origin")
+		gitT(t, wt, nil, "rebase", "-q", "origin/main")
+		gitT(t, wt, nil, "push", "-q", "-f", "origin", tk.Repos[0].Branch)
+	}
+	f.sync()
+	gitT(t, f.forge, nil, "merge", "-q", "--ff-only", "origin/feat/rebased-ff")
+	f.push()
+	merge := f.mergePR("feat/rebased", 42)
+	gitT(t, f.main, nil, "fetch", "-q", "origin")
+
+	if res := f.refresh(); res.Enrolled != 2 {
+		t.Errorf("both rebased changes are enrolled: %+v", res)
+	}
+	if c := f.change("rebased"); len(c.Commits) != 1 || c.Merged == nil || c.Merged.How != "merge" || c.Merged.Commit != merge {
+		t.Errorf("a rebased change merged by a merge commit: %+v %+v", c, c.Merged)
+	}
+	head := gitT(t, f.cfg.RepoDir(ff.Slug, "api"), nil, "rev-parse", "HEAD")
+	if c := f.change("rebased-ff"); len(c.Commits) != 1 || c.Merged == nil || c.Merged.How != "fast-forward" || c.Merged.Commit != head {
+		t.Errorf("a rebased change merged by a fast-forward: %+v %+v", c, c.Merged)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // The inbox is how work reaches FrIDE from outside it: a voice note relayed by
@@ -299,8 +300,12 @@ func checkText(text string) error {
 // in the orchestrator's prompt, and a newline there would read as structure.
 func cleanLabel(s, dflt string) string {
 	s = strings.Join(strings.Fields(s), " ")
-	if len(s) > 80 {
-		s = s[:80]
+	if n := 80; len(s) > n {
+		// Not inside a character: the ref is matched after a JSON round trip.
+		for n > 0 && !utf8.RuneStart(s[n]) {
+			n--
+		}
+		s = s[:n]
 	}
 	if s == "" {
 		return dflt
