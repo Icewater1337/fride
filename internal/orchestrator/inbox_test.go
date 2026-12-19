@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // newStubOrch builds an orchestrator whose brain answers every turn with reply.
@@ -582,6 +583,46 @@ func TestInboxSurvivesARestart(t *testing.T) {
 	// And a retried delivery still finds it.
 	if _, existing, _ := again.Receive("plaud", "rec-1", "first"); !existing {
 		t.Fatal("the ref was forgotten across the restart")
+	}
+}
+
+// #341: a ref cut inside a character was stored with U+FFFD in its place, so
+// after a restart the same ref no longer matched and a second thread started.
+func TestRetriedRefCutMidCharacterFindsItsThreadAfterARestart(t *testing.T) {
+	dir := t.TempDir()
+	h := newFakeHost()
+	ref := strings.Repeat("r", 79) + "ä"
+	o := New(dir, t.TempDir(), "/nonexistent-claude", h)
+	o.mu.Lock()
+	o.thinking = true
+	o.mu.Unlock()
+	v, _, _ := o.Receive("plaud", ref, "first")
+	o.Close()
+	o.Wait()
+
+	again := New(dir, t.TempDir(), "/nonexistent-claude", h)
+	again.mu.Lock()
+	again.thinking = true
+	again.mu.Unlock()
+	t.Cleanup(func() { again.Close(); again.Wait() })
+	w, existing, _ := again.Receive("plaud", ref, "first")
+	if !existing || w.ID != v.ID {
+		t.Fatalf("the retried ref started thread %d instead of finding %d", w.ID, v.ID)
+	}
+}
+
+func TestCleanLabelIsValidUTF8(t *testing.T) {
+	for _, s := range []string{
+		strings.Repeat("a", 79) + "ä",
+		strings.Repeat("a", 78) + "€x",
+		strings.Repeat("a", 77) + "😀😀",
+		strings.Repeat("ä", 50),
+		" spaced \n ref ",
+	} {
+		got := cleanLabel(s, "")
+		if !utf8.ValidString(got) || len(got) > 80 || !strings.HasPrefix(strings.Join(strings.Fields(s), " "), got) {
+			t.Errorf("cleanLabel(%q) = %q", s, got)
+		}
 	}
 }
 
