@@ -615,6 +615,12 @@ func (o *Orchestrator) think(ctx context.Context, gen int, input string, tr turn
 		seen(time.Now())
 	}
 	o.lastErr = ""
+	// A question needs text to be put to anyone (#340): with an empty say it is
+	// the details, and with neither nobody is asked, so nothing waits on them.
+	if reply.NeedsUser && strings.TrimSpace(reply.Say) == "" {
+		reply.Say, reply.Details = reply.Details, ""
+		reply.NeedsUser = strings.TrimSpace(reply.Say) != ""
+	}
 	about := tr.threads()
 	var unreached bool // a say for several threads, which none of them gets
 	if tr.origin != fromInbox {
@@ -893,9 +899,10 @@ func (o *Orchestrator) act(a Action, tr turn) error {
 		}
 		o.mu.Lock()
 		ts := o.mem.tasks[a.Task]
-		if ts.blocked != "" {
-			// ts.blocked is only refreshed while the task is supervised, so it
-			// can outlive a dialog answered in the task's tab: look again.
+		// ts.blocked and ts.unanswered are only refreshed while the task is
+		// supervised, so they can outlive a dialog answered in the task's tab,
+		// or the agent's answers to sends from the inbox (#339): look again.
+		if ts.blocked != "" || ts.unanswered > 0 && tr.origin != fromUser {
 			cursor := ts.cursor
 			o.mu.Unlock()
 			ob, err := o.host.Observe(a.Task, cursor)
@@ -903,6 +910,9 @@ func (o *Orchestrator) act(a Action, tr turn) error {
 			if err == nil {
 				ts = o.mem.tasks[a.Task]
 				ts.blocked = ob.Blocked
+				if answered(ob.Turns, ts.lastSend) {
+					ts.unanswered = 0
+				}
 				o.mem.tasks[a.Task] = ts
 			}
 			ts = o.mem.tasks[a.Task]

@@ -111,3 +111,58 @@ func TestALongReportQuestionReachesItsThreadShort(t *testing.T) {
 		t.Fatalf("note %q", n.Text)
 	}
 }
+
+// A question the brain puts only in its details is still asked; one with no
+// text at all asks nobody, so nothing is left waiting on them (#340).
+func TestAQuestionWithAnEmptySayInALoopTurn(t *testing.T) {
+	for _, c := range []struct {
+		details  string
+		awaiting bool
+	}{{"Which version should I bump?", true}, {"", false}} {
+		h := newFakeHost()
+		o, _ := newStubOrch(t, h, map[string]any{"say": "", "needsUser": true, "actions": []any{},
+			"details": c.details, "options": []any{"major", "minor"}})
+		o.mu.Lock()
+		gen := o.gen
+		o.mu.Unlock()
+		if err := o.think(context.Background(), gen, "look", loop, nil); err != nil {
+			t.Fatal(err)
+		}
+		s := o.Snapshot()
+		if s.Awaiting != c.awaiting {
+			t.Fatalf("details %q: awaiting %v, want %v", c.details, s.Awaiting, c.awaiting)
+		}
+		var asked []Message
+		for _, m := range s.Messages {
+			if m.Role == RoleOrchestrator {
+				asked = append(asked, m)
+			}
+		}
+		if c.awaiting && (len(asked) != 1 || asked[0].Text != c.details ||
+			!slices.Equal(asked[0].Options, []string{"major", "minor"})) {
+			t.Fatalf("details %q: messages %+v", c.details, asked)
+		}
+		if !c.awaiting && len(asked) != 0 {
+			t.Fatalf("an empty question was added: %+v", asked)
+		}
+	}
+}
+
+func TestAQuestionWithAnEmptySayInAnInboxTurn(t *testing.T) {
+	for _, c := range []struct {
+		details string
+		asking  bool
+	}{{"Which version should I bump?", true}, {"", false}} {
+		h := newFakeHost()
+		o, _ := newStubOrch(t, h, map[string]any{"say": "", "needsUser": true, "actions": []any{},
+			"details": c.details})
+		v, _, _ := o.Receive("plaud", "", "bump the version")
+		v = settled(t, o, v.ID)
+		if (v.Status == ThreadAsking) != c.asking {
+			t.Fatalf("details %q: status %s", c.details, v.Status)
+		}
+		if c.asking && (len(v.Messages) == 0 || v.Messages[len(v.Messages)-1].Text != c.details) {
+			t.Fatalf("the question did not reach the thread: %+v", v.Messages)
+		}
+	}
+}
