@@ -615,6 +615,12 @@ func (o *Orchestrator) think(ctx context.Context, gen int, input string, tr turn
 		seen(time.Now())
 	}
 	o.lastErr = ""
+	// A question needs text to be put to anyone (#340): with an empty say it is
+	// the details, and with neither nobody is asked, so nothing waits on them.
+	if reply.NeedsUser && strings.TrimSpace(reply.Say) == "" {
+		reply.Say, reply.Details = reply.Details, ""
+		reply.NeedsUser = strings.TrimSpace(reply.Say) != ""
+	}
 	about := tr.threads()
 	var unreached bool // a say for several threads, which none of them gets
 	if tr.origin != fromInbox {
