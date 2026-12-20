@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -642,6 +644,9 @@ func runAI(ctx context.Context, bin, dir string, hunks []hunkRef, o PassOptions,
 	// finders, what they all got wrong is counted once.
 	var votes []vote
 	dropped := map[string]bool{}
+	// A file over the line cap has no lines here: a finding on it is located
+	// in the file on disk, and the verifier is shown the lines around it.
+	windows := map[string]hunkRef{}
 	drop := func(count *int, f Finding) {
 		key := f.Hunk + "\x00" + f.Quote + "\x00" + f.Title
 		if n == 1 || !dropped[key] {
@@ -654,6 +659,10 @@ func runAI(ctx context.Context, bin, dir string, hunks []hunkRef, o PassOptions,
 			f.Quote = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(f.Quote), "+-"))
 			h, ok := byID[f.Hunk]
 			line, changed := -1, false
+			if ok && h.Truncated {
+				h = onDisk(dir, h, f.Quote)
+				windows[f.Hunk+"\x00"+f.Quote] = h
+			}
 			if ok {
 				line, changed = locate(h, f.Quote)
 			}
@@ -694,7 +703,11 @@ func runAI(ctx context.Context, bin, dir string, hunks []hunkRef, o PassOptions,
 	var vin strings.Builder
 	for i, f := range cited {
 		fmt.Fprintf(&vin, "## finding %d [%s] %s\n%s\nQuoted line: %s\n\n", i, f.Grade, f.Title, f.Detail, f.Quote)
-		vin.WriteString(render([]hunkRef{byID[f.Hunk]}))
+		h, ok := windows[f.Hunk+"\x00"+f.Quote]
+		if !ok {
+			h = byID[f.Hunk]
+		}
+		vin.WriteString(render([]hunkRef{h}))
 	}
 	var verdicts struct {
 		Verdicts []struct {
@@ -780,6 +793,41 @@ func locate(h hunkRef, q string) (line int, changed bool) {
 		}
 	}
 	return line, false
+}
+
+// onDisk is a truncated file's entry with the lines around the first one in
+// the file that holds q, that line marked changed: with the diff cut there is
+// no telling which lines the change touched, and a finding the model made by
+// reading the file is the point of listing it. No such line, no lines.
+func onDisk(dir string, h hunkRef, q string) hunkRef {
+	const around = 20
+	full := filepath.Join(dir, h.Repo, h.Path)
+	fi, err := os.Lstat(full)
+	if len(q) < 4 || err != nil || !fi.Mode().IsRegular() || fi.Size() > 16*maxNewFileBytes {
+		return h
+	}
+	b, err := os.ReadFile(full)
+	if err != nil {
+		return h
+	}
+	lines := strings.Split(string(b), "\n")
+	for i, l := range lines {
+		if !strings.Contains(l, q) {
+			continue
+		}
+		lo, hi := max(0, i-around), min(len(lines), i+around+1)
+		h.Lines = nil
+		for j := lo; j < hi; j++ {
+			mark := " "
+			if j == i {
+				mark = "+"
+			}
+			h.Lines = append(h.Lines, mark+lines[j])
+		}
+		h.Header = fmt.Sprintf("(lines %d-%d of the file on disk; it is over the line cap)", lo+1, hi)
+		return h
+	}
+	return h
 }
 
 // roundBrief tells the finder which round it is in. From the second round on

@@ -50,3 +50,36 @@ func TestTruncatedFileNoGroupCoversIsNotReviewed(t *testing.T) {
 		t.Errorf("covered: %v", got)
 	}
 }
+
+// A finding on a truncated file quotes the file on disk, where the model read
+// it, and survives verification instead of being dropped for citing nothing.
+func TestFindingOnTruncatedFileIsVerifiedFromDisk(t *testing.T) {
+	cfg := aiCfg(t)
+	bin, dir := fakeClaudeIn(t)
+	ws := filepath.Join(cfg.WorkspaceDir("t1"), "api")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "big.go"), []byte("package api\n\nfunc open() { skipTLS = true }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c := version("h1", "v1", Hunk{ID: "aaa", Lines: []string{"+x := compute()"}})
+	c.Repos[0].Files = append(c.Repos[0].Files, File{Path: "big.go", Hash: "b1", Truncated: true})
+	big := hunkID("big.go", []string{"b1"})
+
+	setAnswer(t, dir, groupModel, map[string]any{"groups": []any{}})
+	setAnswer(t, dir, rateModel, map[string]any{"groups": []any{},
+		"findings": []any{finding("red", "TLS check off", big, "skipTLS = true")}})
+	setAnswer(t, dir, verifyModel, map[string]any{"verdicts": []any{map[string]any{"index": 0, "real": true, "reason": "r"}}})
+	if err := StartAI(cfg, "t1", bin, c); err != nil {
+		t.Fatal(err)
+	}
+	a := waitAI(t, cfg, "t1")
+	if a.State != "done" || len(a.Findings) != 1 || a.Findings[0].Path != "big.go" || a.Unverified != 0 {
+		t.Fatalf("the finding on the truncated file must be kept: %+v", a)
+	}
+	in, _ := os.ReadFile(filepath.Join(dir, verifyModel+".in"))
+	if !strings.Contains(string(in), "+func open() { skipTLS = true }") {
+		t.Errorf("the verifier must see the quoted line from disk:\n%s", in)
+	}
+}
