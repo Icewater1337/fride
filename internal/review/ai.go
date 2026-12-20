@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -48,6 +50,9 @@ type AI struct {
 	Round   int `json:"round,omitempty"`
 	Read    int `json:"read,omitempty"`
 	Skipped int `json:"skipped,omitempty"`
+	// NotReviewed are the files over the line cap ("repo/path") that no group
+	// covers: the pass did not review them, so "done" must not be taken to.
+	NotReviewed []string `json:"notReviewed,omitempty"`
 	// Finders are the focuses of the finders that answered and Failed of the
 	// ones that did not, Agree how many had to report a problem for it to be
 	// kept, and NoConsensus the problems fewer of them reported. All empty
@@ -249,6 +254,7 @@ func StartAIWith(cfg *config.Config, slug, bin string, c Changes, o AIOptions) e
 		a.State, a.Started, a.Finished, a.Err = "done", now, now, ""
 		a.Groups, a.Findings, a.Anchors = plan.groups, plan.findings, at
 		a.Unverified, a.PreExisting, a.Read, a.Skipped = 0, 0, 0, plan.skipped
+		a.NotReviewed = notReviewed(plan.truncated, plan.groups)
 		a.Finders, a.Failed, a.Agree, a.NoConsensus = nil, nil, 0, 0
 		err := save(cfg, slug, aiFile, a)
 		stateMu.Unlock()
@@ -297,7 +303,7 @@ func StartAIWith(cfg *config.Config, slug, bin string, c Changes, o AIOptions) e
 			}
 		} else {
 			a.Groups, a.Findings, a.Unverified, a.PreExisting = res.Groups, res.Findings, res.Unverified, res.PreExisting
-			a.Round, a.Read, a.Skipped = res.Round, res.Read, res.Skipped
+			a.Round, a.Read, a.Skipped, a.NotReviewed = res.Round, res.Read, res.Skipped, res.NotReviewed
 			a.Finders, a.Failed, a.Agree, a.NoConsensus = res.Finders, res.Failed, res.Agree, res.NoConsensus
 			a.Anchors = at
 		}
@@ -345,10 +351,11 @@ func ReviewDiff(ctx context.Context, bin, dir string, c Changes, o PassOptions) 
 
 // passPlan is what a pass reads and what it carries forward.
 type passPlan struct {
-	read     []hunkRef
-	skipped  int
-	groups   []Group   // from earlier rounds, cut to the hunks still in the change
-	findings []Finding // from earlier rounds, as they were
+	read      []hunkRef
+	skipped   int
+	truncated []hunkRef // the files over the line cap, read or not
+	groups    []Group   // from earlier rounds, cut to the hunks still in the change
+	findings  []Finding // from earlier rounds, as they were
 }
 
 // planPass splits the change into what round has to read and what earlier
@@ -386,6 +393,9 @@ func planPass(prev AI, hunks []hunkRef, round int) passPlan {
 		}
 	}
 	for _, h := range hunks {
+		if h.Truncated {
+			p.truncated = append(p.truncated, h)
+		}
 		if read[h.ID] {
 			p.skipped++
 		} else {
@@ -400,6 +410,7 @@ func runPass(ctx context.Context, bin, dir string, p passPlan, o PassOptions) (A
 	out := AI{State: "done", Round: o.Round, Read: len(p.read), Skipped: p.skipped,
 		Groups: p.groups, Findings: p.findings}
 	if len(p.read) == 0 {
+		out.NotReviewed = notReviewed(p.truncated, out.Groups)
 		return out, nil
 	}
 	res, err := runAI(ctx, bin, dir, p.read, o, p.findings)
@@ -416,7 +427,27 @@ func runPass(ctx context.Context, bin, dir string, p passPlan, o PassOptions) (A
 	if n, k := o.finders(); n > 1 {
 		out.Agree = k
 	}
+	out.NotReviewed = notReviewed(p.truncated, out.Groups)
 	return out, nil
+}
+
+// notReviewed lists the truncated files no group covers. reconcile places
+// every hunk it was given, so this is a safety net: whatever goes wrong, a
+// file the model never saw is named rather than silently counted as reviewed.
+func notReviewed(truncated []hunkRef, groups []Group) []string {
+	covered := map[string]bool{}
+	for _, g := range groups {
+		for _, id := range g.Hunks {
+			covered[id] = true
+		}
+	}
+	var out []string
+	for _, h := range truncated {
+		if !covered[h.ID] {
+			out = append(out, h.Repo+"/"+h.Path)
+		}
+	}
+	return out
 }
 
 // foldRepeats adds a pass's findings to the ones carried from earlier rounds.
@@ -456,6 +487,8 @@ func repeats(e, f Finding) bool {
 type hunkRef struct {
 	ID, Repo, Path, Header string
 	Lines                  []string
+	// Truncated is a file over the line cap: no lines, the model Reads it.
+	Truncated bool
 }
 
 // catalog lists the hunks worth a model's attention: folded noise, moved or
@@ -467,9 +500,17 @@ func catalog(c Changes) []hunkRef {
 			if f.Noise != "" || f.Withheld {
 				continue
 			}
+			if f.Truncated {
+				// finishHunks dropped its lines, but the model can Read the file.
+				// The id follows the file's version, so a later round reads it
+				// again once it changed.
+				out = append(out, hunkRef{ID: hunkID(f.Path, []string{f.Hash}), Repo: rc.Repo, Path: f.Path,
+					Header: "(whole file: over the line cap, so its diff is not shown; Read the file from disk)", Truncated: true})
+				continue
+			}
 			for _, h := range f.Hunks {
 				if h.Mechanical == "" {
-					out = append(out, hunkRef{h.ID, rc.Repo, f.Path, h.Header, h.Lines})
+					out = append(out, hunkRef{ID: h.ID, Repo: rc.Repo, Path: f.Path, Header: h.Header, Lines: h.Lines})
 				}
 			}
 		}
@@ -603,6 +644,9 @@ func runAI(ctx context.Context, bin, dir string, hunks []hunkRef, o PassOptions,
 	// finders, what they all got wrong is counted once.
 	var votes []vote
 	dropped := map[string]bool{}
+	// A file over the line cap has no lines here: a finding on it is located
+	// in the file on disk, and the verifier is shown the lines around it.
+	windows := map[string]hunkRef{}
 	drop := func(count *int, f Finding) {
 		key := f.Hunk + "\x00" + f.Quote + "\x00" + f.Title
 		if n == 1 || !dropped[key] {
@@ -615,6 +659,10 @@ func runAI(ctx context.Context, bin, dir string, hunks []hunkRef, o PassOptions,
 			f.Quote = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(f.Quote), "+-"))
 			h, ok := byID[f.Hunk]
 			line, changed := -1, false
+			if ok && h.Truncated {
+				h = onDisk(dir, h, f.Quote)
+				windows[f.Hunk+"\x00"+f.Quote] = h
+			}
 			if ok {
 				line, changed = locate(h, f.Quote)
 			}
@@ -655,7 +703,11 @@ func runAI(ctx context.Context, bin, dir string, hunks []hunkRef, o PassOptions,
 	var vin strings.Builder
 	for i, f := range cited {
 		fmt.Fprintf(&vin, "## finding %d [%s] %s\n%s\nQuoted line: %s\n\n", i, f.Grade, f.Title, f.Detail, f.Quote)
-		vin.WriteString(render([]hunkRef{byID[f.Hunk]}))
+		h, ok := windows[f.Hunk+"\x00"+f.Quote]
+		if !ok {
+			h = byID[f.Hunk]
+		}
+		vin.WriteString(render([]hunkRef{h}))
 	}
 	var verdicts struct {
 		Verdicts []struct {
@@ -741,6 +793,41 @@ func locate(h hunkRef, q string) (line int, changed bool) {
 		}
 	}
 	return line, false
+}
+
+// onDisk is a truncated file's entry with the lines around the first one in
+// the file that holds q, that line marked changed: with the diff cut there is
+// no telling which lines the change touched, and a finding the model made by
+// reading the file is the point of listing it. No such line, no lines.
+func onDisk(dir string, h hunkRef, q string) hunkRef {
+	const around = 20
+	full := filepath.Join(dir, h.Repo, h.Path)
+	fi, err := os.Lstat(full)
+	if len(q) < 4 || err != nil || !fi.Mode().IsRegular() || fi.Size() > 16*maxNewFileBytes {
+		return h
+	}
+	b, err := os.ReadFile(full)
+	if err != nil {
+		return h
+	}
+	lines := strings.Split(string(b), "\n")
+	for i, l := range lines {
+		if !strings.Contains(l, q) {
+			continue
+		}
+		lo, hi := max(0, i-around), min(len(lines), i+around+1)
+		h.Lines = nil
+		for j := lo; j < hi; j++ {
+			mark := " "
+			if j == i {
+				mark = "+"
+			}
+			h.Lines = append(h.Lines, mark+lines[j])
+		}
+		h.Header = fmt.Sprintf("(lines %d-%d of the file on disk; it is over the line cap)", lo+1, hi)
+		return h
+	}
+	return h
 }
 
 // roundBrief tells the finder which round it is in. From the second round on

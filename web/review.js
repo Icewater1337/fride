@@ -1215,6 +1215,9 @@ function rvAI(d) {
   } else if (a.skipped && !a.read) {
     s.appendChild(el('div', 'dim rv-delta', 'Nothing new to read: every hunk of this version was read in an earlier round.'));
   }
+  if (a.notReviewed && a.notReviewed.length) {
+    s.appendChild(el('div', 'dim rv-delta', 'Not reviewed by AI, over the line cap: ' + a.notReviewed.join(', ') + '.'));
+  }
   const groups = el('div', 'rv-groups');
   for (const g of a.groups || []) {
     const row = el('div', 'rv-group');

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- AI review: a file over the line cap (3,000 lines, or past the 40,000-line
+  budget) is now given to the pass by its path, for the model to Read from
+  disk, instead of being left out silently. A capped file no group covers is
+  listed in the Review tab as not reviewed by AI (`notReviewed` on the pass).
 - Short questions to the owner: the orchestrator and the agents ask only what is
   really the owner's (irreversible, money, other people, secrets, taste) and
   just do and report what follows from the brief. A question's text is at most
