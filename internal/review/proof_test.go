@@ -635,3 +635,41 @@ func TestProofTimeoutIsNotPreExisting(t *testing.T) {
 		t.Fatalf("a run that timed out should fail the proof: %+v", p)
 	}
 }
+
+// pytest's and jest's output is read as theirs: a run that stopped before its
+// tests is not comparable (#345), parametrised IDs stay apart, and jest's
+// "FAIL file" header, coloured or not, is no Go package line (#346).
+func TestFailuresOfPytestAndJest(t *testing.T) {
+	const esc = "\x1b"
+	for _, tc := range []struct {
+		name, out  string
+		comparable bool
+		names      string
+	}{
+		{"pytest collection error", "==================================== ERRORS ====================================\n" +
+			"_______________________ ERROR collecting tests/test_b.py _______________________\n" +
+			"ImportError while importing test module '/repo/tests/test_b.py'.\n" +
+			"=========================== short test summary info ============================\n" +
+			"ERROR tests/test_b.py - ModuleNotFoundError: No module named 'foo'\n" +
+			"!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n", false, "tests/test_b.py"},
+		{"pytest file error, collection continued", "FAILED tests/test_a.py::test_x - assert 1 == 2\nERROR tests/test_b.py\n", false, "tests/test_a.py::test_x,tests/test_b.py"},
+		{"pytest parametrised", "FAILED tests/t.py::test[a b] - assert 1 == 2\nFAILED tests/t.py::test[a c]\nERROR tests/t.py::test_fix - fixture 'db' not found\n", true, "tests/t.py::test[a b],tests/t.py::test[a c],tests/t.py::test_fix"},
+		{"jest", "FAIL src/a.test.js\n  ● Sum › adds\n\n    expect(received).toBe(expected)\n", true, "Sum › adds"},
+		{"jest with duration", "FAIL src/a.test.js (5.123 s)\n  ● Sum › adds\n", true, "Sum › adds"},
+		{"jest coloured", esc + "[0m" + esc + "[7m" + esc + "[1m" + esc + "[31m FAIL " + esc + "[39m" + esc + "[22m" + esc + "[27m" + esc + "[0m " + esc + "[2msrc/" + esc + "[22m" + esc + "[1ma.test.js" + esc + "[22m\n" +
+			esc + "[1m" + esc + "[31m  " + esc + "[1m● " + esc + "[22m" + esc + "[1mSum › adds" + esc + "[39m" + esc + "[22m\n", true, "Sum › adds"},
+		{"jest suite failed to run", "  ● Test suite failed to run\n\n    Cannot find module './b'\n", false, "Test suite failed to run"},
+		{"jest coloured suite failed to run", esc + "[1m" + esc + "[31m  " + esc + "[1m● " + esc + "[22m" + esc + "[1mTest suite failed to run" + esc + "[39m" + esc + "[22m\n" +
+			"  ● Sum › adds\n", false, "Sum › adds,Test suite failed to run"},
+		{"go package line with spaces", "--- FAIL: TestX (0.01s)\nFAIL example.com/api 0.02s\nFAIL example.com/web 0.01s\n", false, "TestX,example.com/api,example.com/web"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := comparable(tc.out); got != tc.comparable {
+				t.Errorf("comparable = %v, want %v", got, tc.comparable)
+			}
+			if got := strings.Join(failureNames(tc.out), ","); got != tc.names {
+				t.Errorf("failureNames = %q, want %q", got, tc.names)
+			}
+		})
+	}
+}
