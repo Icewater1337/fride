@@ -218,7 +218,7 @@ AI       { state (running|done|failed), started, finished, err, anchors: {repo: 
                        quote, verdict, round, again, votes, of, focuses,
                        dismissed, vote, stale}],
            unverified, preExisting, noConsensus, finders, failed, agree,
-           round, read, skipped, stale }
+           round, read, skipped, notReviewed, stale }
 Round    { n, at, anchors: {repo: {head, hash}}, by: [ai|agent], forced }
 Rounds   { done: [Round], max, next, capped, escalation }
 RevertCheck { repo, state, command, caught, exitCode, output, tests, err, anchor, stale }
@@ -276,7 +276,9 @@ tab's count current. When the change moved on, the review offers a refresh
   as "from no edit". A generic line the agent wrote in two places of one file
   can be credited to the wrong one of them.
 - **Big diffs are capped**: 3,000 lines per file and 40,000 in total. The cap
-  is stated in the UI, and the file can still be opened in full.
+  is stated in the UI, and the file can still be opened in full. The AI pass
+  is given such a file by its path, to Read from disk; one no group covers is
+  listed as not reviewed by AI, so a "done" pass is not taken to cover it.
 - Evidence is what the agent *ran*. The revert check (phase 2) and the proof
   (`fride proof`, see [below](#proof-before-a-pull-request)) are what FrIDE
   runs itself.
