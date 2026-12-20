@@ -341,14 +341,26 @@ func (r ProofRepo) passed() bool {
 
 // failureRe finds the names of failing tests in a runner's output: Go's
 // "--- FAIL: TestX" and "FAIL pkg", pytest's "FAILED x::y" and "ERROR x",
-// jest's "● Suite › test".
+// jest's "● Suite › test". Go's package line only in Go's own form, a tab
+// after FAIL or its duration or [...] after the package: jest's "FAIL file"
+// header is not one. A pytest ID runs to " - " or the line's end, since a
+// parametrised one can hold spaces (test[a b]).
 // shortcut: these runners only; another one's failures are never pre-existing, add its format when a repo needs it.
-var failureRe = regexp.MustCompile(`(?m)^\s*--- FAIL: (\S+)|^FAIL[ \t]+(\S+)|^(?:FAILED|ERROR) (\S+)|^\s*● (.+?)\s*$`)
+var failureRe = regexp.MustCompile(`(?m)^\s*--- FAIL: (\S+)|^FAIL\t(\S+)|^FAIL +(\S+)[ \t]+(?:\d+(?:\.\d+)?s|\[)|^(?:FAILED|ERROR) (.+?)(?: - .*)?$|^\s*● (.+?)\s*$`)
+
+// ansiRe finds the colour and cursor escapes a runner on a terminal prints
+// (jest colours its "●" lines), which would keep failureRe from matching.
+var ansiRe = regexp.MustCompile("\x1b\\[[0-9;?]*[ -/]*[@-~]")
+
+// failureMatches are failureRe's matches in output, without its escapes.
+func failureMatches(output string) [][]string {
+	return failureRe.FindAllStringSubmatch(ansiRe.ReplaceAllString(output, ""), -1)
+}
 
 // failureNames are the failing tests output names, sorted and each once.
 func failureNames(output string) []string {
 	var names []string
-	for _, m := range failureRe.FindAllStringSubmatch(output, -1) {
+	for _, m := range failureMatches(output) {
 		for _, g := range m[1:] {
 			if g != "" && !slices.Contains(names, g) {
 				names = append(names, g)
@@ -360,22 +372,28 @@ func failureNames(output string) []string {
 }
 
 // brokenRe finds output where a package failed as a whole: its build or
-// setup failed, or it panicked (also how `go test -timeout` ends).
-var brokenRe = regexp.MustCompile(`(?m)^panic:|^FAIL[ \t]+\S+ \[(?:build|setup) failed\]`)
+// setup failed, or it panicked (also how `go test -timeout` ends), pytest
+// stopped at collection, or a jest suite failed to load (its generic title
+// would match another suite's that fails for another reason).
+var brokenRe = regexp.MustCompile(`(?m)^panic:|^FAIL[ \t]+\S+ \[(?:build|setup) failed\]|Interrupted: \d+ errors? during collection|^\s*● Test suite failed to run`)
 
 // comparable reports whether a failed run's output names its failures
 // well enough to match them with the base's: nothing failed as a whole, at
 // least one test is named, and every Go package line follows a named test
 // failure of that package. When unsure, it is not: a package that fails
 // without naming a test has stopped running its tests, so a failing test in
-// it on the base says nothing (#320).
+// it on the base says nothing (#320). The same holds for a pytest file that
+// failed to collect, an ERROR line without "::" (#345).
 func comparable(output string) bool {
-	if brokenRe.MatchString(output) {
+	if brokenRe.MatchString(ansiRe.ReplaceAllString(output, "")) {
 		return false
 	}
 	named, any := false, false
-	for _, m := range failureRe.FindAllStringSubmatch(output, -1) {
-		if m[2] == "" {
+	for _, m := range failureMatches(output) {
+		if m[4] != "" && !strings.Contains(m[4], "::") {
+			return false // a whole file, not a test
+		}
+		if m[2] == "" && m[3] == "" {
 			named, any = true, true
 			continue
 		}
