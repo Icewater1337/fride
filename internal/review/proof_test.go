@@ -636,6 +636,18 @@ func TestProofTimeoutIsNotPreExisting(t *testing.T) {
 	}
 }
 
+// A jest failure is matched with the base's by file and title: the same
+// title failing on the base in another file is not it (#353).
+func TestProofJestFailureOfAnotherFileIsNotPreExisting(t *testing.T) {
+	dir := repo(t)
+	test := baseFails(t, dir, "FAIL src/a.test.js\n  ● Button › renders\n",
+		"PASS src/a.test.js\nFAIL src/b.test.js\n  ● Button › renders\n")
+	p := TakeProof(context.Background(), []Target{target(dir, "", test)}, nil)
+	if p.OK || p.Repos[0].Checks[0].PreExisting {
+		t.Fatalf("another file's failure on the base should not make this one pre-existing: %+v", p)
+	}
+}
+
 // pytest's and jest's output is read as theirs: a run that stopped before its
 // tests is not comparable (#345), parametrised IDs stay apart, and jest's
 // "FAIL file" header, coloured or not, is no Go package line (#346).
@@ -654,10 +666,12 @@ func TestFailuresOfPytestAndJest(t *testing.T) {
 			"!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n", false, "tests/test_b.py"},
 		{"pytest file error, collection continued", "FAILED tests/test_a.py::test_x - assert 1 == 2\nERROR tests/test_b.py\n", false, "tests/test_a.py::test_x,tests/test_b.py"},
 		{"pytest parametrised", "FAILED tests/t.py::test[a b] - assert 1 == 2\nFAILED tests/t.py::test[a c]\nERROR tests/t.py::test_fix - fixture 'db' not found\n", true, "tests/t.py::test[a b],tests/t.py::test[a c],tests/t.py::test_fix"},
-		{"jest", "FAIL src/a.test.js\n  ● Sum › adds\n\n    expect(received).toBe(expected)\n", true, "Sum › adds"},
-		{"jest with duration", "FAIL src/a.test.js (5.123 s)\n  ● Sum › adds\n", true, "Sum › adds"},
+		{"jest", "FAIL src/a.test.js\n  ● Sum › adds\n\n    expect(received).toBe(expected)\n", true, "src/a.test.js › Sum › adds"},
+		{"jest with duration", "FAIL src/a.test.js (5.123 s)\n  ● Sum › adds\n", true, "src/a.test.js › Sum › adds"},
 		{"jest coloured", esc + "[0m" + esc + "[7m" + esc + "[1m" + esc + "[31m FAIL " + esc + "[39m" + esc + "[22m" + esc + "[27m" + esc + "[0m " + esc + "[2msrc/" + esc + "[22m" + esc + "[1ma.test.js" + esc + "[22m\n" +
-			esc + "[1m" + esc + "[31m  " + esc + "[1m● " + esc + "[22m" + esc + "[1mSum › adds" + esc + "[39m" + esc + "[22m\n", true, "Sum › adds"},
+			esc + "[1m" + esc + "[31m  " + esc + "[1m● " + esc + "[22m" + esc + "[1mSum › adds" + esc + "[39m" + esc + "[22m\n", true, "src/a.test.js › Sum › adds"},
+		{"jest with no file header", "  ● Sum › adds\n", false, "Sum › adds"},
+		{"jest two files", "FAIL src/a.test.js\n  ● Button › renders\nFAIL src/b.test.js\n  ● Button › renders\n", true, "src/a.test.js › Button › renders,src/b.test.js › Button › renders"},
 		{"jest suite failed to run", "  ● Test suite failed to run\n\n    Cannot find module './b'\n", false, "Test suite failed to run"},
 		{"jest coloured suite failed to run", esc + "[1m" + esc + "[31m  " + esc + "[1m● " + esc + "[22m" + esc + "[1mTest suite failed to run" + esc + "[39m" + esc + "[22m\n" +
 			"  ● Sum › adds\n", false, "Sum › adds,Test suite failed to run"},
