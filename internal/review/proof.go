@@ -343,10 +343,11 @@ func (r ProofRepo) passed() bool {
 // "--- FAIL: TestX" and "FAIL pkg", pytest's "FAILED x::y" and "ERROR x",
 // jest's "● Suite › test". Go's package line only in Go's own form, a tab
 // after FAIL or its duration or [...] after the package: jest's "FAIL file"
-// header is not one. A pytest ID runs to " - " or the line's end, since a
+// header is not one, but is matched last (group 6) to name the file of the
+// "●" lines after it. A pytest ID runs to " - " or the line's end, since a
 // parametrised one can hold spaces (test[a b]).
 // shortcut: these runners only; another one's failures are never pre-existing, add its format when a repo needs it.
-var failureRe = regexp.MustCompile(`(?m)^\s*--- FAIL: (\S+)|^FAIL\t(\S+)|^FAIL +(\S+)[ \t]+(?:\d+(?:\.\d+)?s|\[)|^(?:FAILED|ERROR) (.+?)(?: - .*)?$|^\s*● (.+?)\s*$`)
+var failureRe = regexp.MustCompile(`(?m)^\s*--- FAIL: (\S+)|^FAIL\t(\S+)|^FAIL +(\S+)[ \t]+(?:\d+(?:\.\d+)?s|\[)|^(?:FAILED|ERROR) (.+?)(?: - .*)?$|^\s*● (.+?)\s*$|^[ \t]*FAIL +(\S+)`)
 
 // ansiRe finds the colour and cursor escapes a runner on a terminal prints
 // (jest colours its "●" lines), which would keep failureRe from matching.
@@ -357,10 +358,20 @@ func failureMatches(output string) [][]string {
 	return failureRe.FindAllStringSubmatch(ansiRe.ReplaceAllString(output, ""), -1)
 }
 
-// failureNames are the failing tests output names, sorted and each once.
+// failureNames are the failing tests output names, sorted and each once. A
+// jest "●" name gets the file of the "FAIL file" header before it, so that
+// only the same test of the same file matches the base's (#353).
 func failureNames(output string) []string {
 	var names []string
+	file := ""
 	for _, m := range failureMatches(output) {
+		if m[6] != "" {
+			file = m[6]
+			continue
+		}
+		if m[5] != "" && file != "" {
+			m[5] = file + " › " + m[5]
+		}
 		for _, g := range m[1:] {
 			if g != "" && !slices.Contains(names, g) {
 				names = append(names, g)
@@ -383,13 +394,21 @@ var brokenRe = regexp.MustCompile(`(?m)^panic:|^FAIL[ \t]+\S+ \[(?:build|setup) 
 // failure of that package. When unsure, it is not: a package that fails
 // without naming a test has stopped running its tests, so a failing test in
 // it on the base says nothing (#320). The same holds for a pytest file that
-// failed to collect, an ERROR line without "::" (#345).
+// failed to collect, an ERROR line without "::" (#345), and for a jest
+// failure with no "FAIL file" header before it to name its file (#353).
 func comparable(output string) bool {
 	if brokenRe.MatchString(ansiRe.ReplaceAllString(output, "")) {
 		return false
 	}
-	named, any := false, false
+	named, any, jestFile := false, false, false
 	for _, m := range failureMatches(output) {
+		if m[6] != "" {
+			jestFile = true
+			continue
+		}
+		if m[5] != "" && !jestFile {
+			return false // a jest failure of no known file
+		}
 		if m[4] != "" && !strings.Contains(m[4], "::") {
 			return false // a whole file, not a test
 		}
