@@ -658,13 +658,16 @@ func runAI(ctx context.Context, bin, dir string, hunks []hunkRef, o PassOptions,
 		for _, f := range replies[i].Findings {
 			f.Quote = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(f.Quote), "+-"))
 			h, ok := byID[f.Hunk]
-			line, changed := -1, false
+			line, changed, lo := -1, false, 0
 			if ok && h.Truncated {
-				h = onDisk(dir, h, f.Quote)
+				h, lo = onDisk(dir, h, f.Quote)
 				windows[f.Hunk+"\x00"+f.Quote] = h
 			}
 			if ok {
 				line, changed = locate(h, f.Quote)
+			}
+			if line >= 0 {
+				line += lo // the file's line, not the window's: votes on a truncated file compare by it
 			}
 			if line < 0 || (f.Grade != "red" && f.Grade != "yellow" && f.Grade != "gray") {
 				drop(&res.Unverified, f)
@@ -798,17 +801,18 @@ func locate(h hunkRef, q string) (line int, changed bool) {
 // onDisk is a truncated file's entry with the lines around the first one in
 // the file that holds q, that line marked changed: with the diff cut there is
 // no telling which lines the change touched, and a finding the model made by
-// reading the file is the point of listing it. No such line, no lines.
-func onDisk(dir string, h hunkRef, q string) hunkRef {
+// reading the file is the point of listing it. No such line, no lines. lo is
+// the file's index of the window's first line.
+func onDisk(dir string, h hunkRef, q string) (hunkRef, int) {
 	const around = 20
 	full := filepath.Join(dir, h.Repo, h.Path)
 	fi, err := os.Lstat(full)
 	if len(q) < 4 || err != nil || !fi.Mode().IsRegular() || fi.Size() > 16*maxNewFileBytes {
-		return h
+		return h, 0
 	}
 	b, err := os.ReadFile(full)
 	if err != nil {
-		return h
+		return h, 0
 	}
 	lines := strings.Split(string(b), "\n")
 	for i, l := range lines {
@@ -825,9 +829,9 @@ func onDisk(dir string, h hunkRef, q string) hunkRef {
 			h.Lines = append(h.Lines, mark+lines[j])
 		}
 		h.Header = fmt.Sprintf("(lines %d-%d of the file on disk; it is over the line cap)", lo+1, hi)
-		return h
+		return h, lo
 	}
-	return h
+	return h, 0
 }
 
 // roundBrief tells the finder which round it is in. From the second round on

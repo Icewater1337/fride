@@ -1,6 +1,7 @@
 package review
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -81,5 +82,42 @@ func TestFindingOnTruncatedFileIsVerifiedFromDisk(t *testing.T) {
 	in, _ := os.ReadFile(filepath.Join(dir, verifyModel+".in"))
 	if !strings.Contains(string(in), "+func open() { skipTLS = true }") {
 		t.Errorf("the verifier must see the quoted line from disk:\n%s", in)
+	}
+}
+
+// Findings on different lines of a file over the line cap are different
+// problems: each needs its own agreement, not one shared window line (#354).
+func TestFindingsOnDifferentLinesOfTruncatedFileStayApart(t *testing.T) {
+	bin, dir := fakeClaudeIn(t)
+	ws := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, "api"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var src strings.Builder
+	for i := 1; i <= 1000; i++ {
+		fmt.Fprintf(&src, "v%d := step%d()\n", i, i)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "api", "big.go"), []byte(src.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	big := hunkRef{ID: "big", Repo: "api", Path: "big.go", Truncated: true}
+	setAnswer(t, dir, groupModel, map[string]any{"groups": []any{
+		map[string]any{"title": "Big", "intent": "x", "hunks": []string{"big"}}}})
+	setAnswer(t, dir, rateModel+"-correctness", rated(3, "c",
+		finding("red", "Bug A", "big", "v300 := step300()"), finding("red", "Bug C", "big", "v500 :=")))
+	setAnswer(t, dir, rateModel+"-security", rated(3, "s",
+		finding("red", "Bug B", "big", "v900 := step900()"), finding("red", "Bug C again", "big", "step500()")))
+	setAnswer(t, dir, verifyModel, map[string]any{"verdicts": []any{map[string]any{"index": 0, "real": true, "reason": "r"}}})
+
+	res, err := runAI(t.Context(), bin, ws, []hunkRef{big}, PassOptions{Finders: 2, Agree: 2}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.NoConsensus != 2 {
+		t.Errorf("lines 300 and 900, one finder each: want two clusters without agreement, got %d", res.NoConsensus)
+	}
+	// Different quotes of one line are still one problem.
+	if len(res.Findings) != 1 || res.Findings[0].Title != "Bug C" || res.Findings[0].Votes != 2 {
+		t.Errorf("line 500, both finders: want one agreed finding, got %+v", res.Findings)
 	}
 }
