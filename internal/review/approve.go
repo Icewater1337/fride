@@ -306,6 +306,18 @@ func gate(repos []RepoChanges, tiers []RepoTier, kept Kept) Gate {
 	return g
 }
 
+// Targets are the task's repositories with a worktree, as the review reads
+// them, with their commands from config.json: what a proof runs, and what
+// Holds compares a stored proof with.
+func Targets(cfg *config.Config, t *store.Task) []Target {
+	var out []Target
+	for _, sp := range Specs(cfg, t) {
+		rs := cfg.Settings.Repo(sp.Name)
+		out = append(out, Target{RepoSpec: sp, Build: rs.Build, Test: rs.Test, Checks: rs.Checks, CI: rs.CIProof()})
+	}
+	return out
+}
+
 // Specs are a task's repositories that have a worktree, with their base and
 // the review rules config.json gives them.
 func Specs(cfg *config.Config, t *store.Task) []RepoSpec {

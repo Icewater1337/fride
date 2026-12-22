@@ -2,6 +2,8 @@ package review
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -58,6 +60,9 @@ type ProofRepo struct {
 	// CI marks a repository whose proof is its CI, not a local run.
 	CI     bool    `json:"ci,omitempty"`
 	Checks []Check `json:"checks,omitempty"`
+	// Config is what was proven with (Target.ConfigHash): a proof taken under other
+	// commands, checks or proof mode does not stand for the current ones.
+	Config string `json:"config,omitempty"`
 	// Err says why the repository could not be proven.
 	Err   string `json:"err,omitempty"`
 	Stale bool   `json:"stale,omitempty"` // computed when served
@@ -98,6 +103,17 @@ type Target struct {
 	// Checks are the commands for parts of the repository, run for the
 	// changed files their paths cover (checksFor).
 	Checks []settings.RepoCheck
+}
+
+// ConfigHash fingerprints what a target's proof runs: its proof mode and
+// its commands. Holds compares it, so editing config.json retakes the proof.
+func (t Target) ConfigHash() string {
+	b, _ := json.Marshal(struct {
+		CI          bool
+		Build, Test string
+		Checks      []settings.RepoCheck
+	}{t.CI, t.Build, t.Test, t.Checks})
+	return fmt.Sprintf("%x", sha256.Sum256(b))
 }
 
 // step is one command a repository's proof runs.
@@ -201,7 +217,12 @@ func TakeProof(ctx context.Context, targets []Target, progress io.Writer) Proof 
 	p := Proof{Taken: time.Now(), Repos: []ProofRepo{}}
 	changed := 0
 	for _, t := range targets {
-		r := ProofRepo{Repo: t.Name}
+		// An interrupted run is no verdict: the caller records nothing, so
+		// running the rest only to fail them as cancelled is wasted.
+		if ctx.Err() != nil {
+			break
+		}
+		r := ProofRepo{Repo: t.Name, Config: t.ConfigHash()}
 		r.Head, _ = git(t.Dir, "rev-parse", "HEAD")
 		tree, err := WorkTree(t.Dir)
 		if err != nil {
@@ -609,12 +630,13 @@ func (p Proof) Holds(targets []Target) bool {
 	if p.Stale {
 		return false
 	}
-	have := map[string]bool{}
+	// A proof stored before Config was recorded has none, and does not hold.
+	have := map[string]string{}
 	for _, r := range p.Repos {
-		have[r.Repo] = true
+		have[r.Repo] = r.Config
 	}
 	for _, t := range targets {
-		if !have[t.Name] {
+		if c, ok := have[t.Name]; !ok || c != t.ConfigHash() {
 			return false
 		}
 	}

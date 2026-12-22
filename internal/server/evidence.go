@@ -24,10 +24,7 @@ func (s *Server) evidenceCheck(slug string) review.DoneCheck {
 	entries, _ := journal.Read(s.cfg, slug)
 	// A green proof is evidence only while it still describes the task's trees
 	// as they are now; with no repository to compare it with, it is not.
-	var targets []review.Target
-	for _, sp := range s.repoSpecs(t) {
-		targets = append(targets, review.Target{RepoSpec: sp})
-	}
+	targets := review.Targets(s.cfg, t)
 	src := review.Sources{
 		ProofOK: len(targets) > 0 && review.LoadProof(s.cfg, slug).Holds(targets),
 		PR:      s.prRef(t),

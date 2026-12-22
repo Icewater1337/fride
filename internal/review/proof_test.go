@@ -687,3 +687,66 @@ func TestFailuresOfPytestAndJest(t *testing.T) {
 		})
 	}
 }
+
+// An interrupted run is no verdict (#357): TakeProof stops at once, and
+// `fride pr` records nothing, so the green proof stored before survives.
+func TestAnInterruptedProofRecordsNothing(t *testing.T) {
+	dir, _, f, _ := forgeT(t)
+	cfg := testCfg(t)
+	tg := []Target{target(dir, "", "true")}
+	green := TakeProof(context.Background(), tg, nil)
+	if !green.OK {
+		t.Fatalf("setup: %+v", green)
+	}
+	if err := SaveProof(cfg, "t1", green); err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "server.go", "package api\n\nfunc Serve() { moved() }\n") // the proof no longer holds
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	two := append(tg, Target{RepoSpec: RepoSpec{Name: "web", Dir: dir, Base: "main"}, Test: "true"})
+	if p := TakeProof(ctx, two, nil); len(p.Repos) != 0 {
+		t.Errorf("an interrupted proof went on with its repositories: %+v", p.Repos)
+	}
+	_, err := OpenPR(ctx, cfg, "t1", tg, PROptions{Forge: func(string) Forge { return f }})
+	if !errors.Is(err, ErrInterrupted) {
+		t.Fatalf("an interrupted pr should say so: %v", err)
+	}
+	if got := LoadProof(cfg, "t1"); !got.OK || !got.Taken.Equal(green.Taken) {
+		t.Errorf("the interrupted run replaced the green proof: %+v", got)
+	}
+}
+
+// A proof stands for the configuration it ran under (#358): another proof
+// mode, test command or check makes it stop holding; the same one keeps it.
+func TestProofHoldsOnlyForTheConfigItRanUnder(t *testing.T) {
+	dir := changed(t)
+	tg := target(dir, "", "true")
+	p := TakeProof(context.Background(), []Target{tg}, nil)
+	if !p.Holds([]Target{tg}) {
+		t.Fatal("an unchanged config should keep the proof holding")
+	}
+	ci := tg
+	ci.CI = true
+	pci := TakeProof(context.Background(), []Target{ci}, nil)
+	if !pci.Holds([]Target{ci}) || pci.Holds([]Target{tg}) {
+		t.Error("a CI proof should not hold once the proof is local")
+	}
+	test := tg
+	test.Test = "go test ./..."
+	if p.Holds([]Target{test}) {
+		t.Error("a changed test command still holds")
+	}
+	chk := tg
+	chk.Checks = []settings.RepoCheck{{Name: "web", Paths: []string{"*.go"}, Test: "true"}}
+	if p.Holds([]Target{chk}) {
+		t.Error("an added check still holds")
+	}
+	old := p
+	old.Repos = []ProofRepo{p.Repos[0]}
+	old.Repos[0].Config = ""
+	if old.Holds([]Target{tg}) {
+		t.Error("a proof stored without its config should be taken again")
+	}
+}
