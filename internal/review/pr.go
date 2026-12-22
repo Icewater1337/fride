@@ -80,6 +80,10 @@ type PRResult struct {
 // failure.
 var ErrProofFailed = errors.New("the proof failed, so no pull request was opened")
 
+// ErrInterrupted refuses a pull request whose proof was cut short: no verdict,
+// so nothing is recorded and the stored proof stays as it was.
+var ErrInterrupted = errors.New("the proof was interrupted: nothing was recorded, the stored proof stays as it was")
+
 // OpenPR proves the change, pushes every changed repository's branch, and
 // opens or updates its pull request with the proof in the description.
 func OpenPR(ctx context.Context, cfg *config.Config, slug string, targets []Target, opt PROptions) (PRResult, error) {
@@ -119,6 +123,9 @@ func OpenPR(ctx context.Context, cfg *config.Config, slug string, targets []Targ
 		}
 	} else {
 		p = TakeProof(ctx, targets, logw)
+		if ctx.Err() != nil {
+			return res, ErrInterrupted
+		}
 		p.PR = LoadProof(cfg, slug).PR
 	}
 	if err := SaveProof(cfg, slug, p); err != nil {

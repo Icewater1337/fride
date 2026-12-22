@@ -224,7 +224,7 @@ Rounds   { done: [Round], max, next, capped, escalation }
 RevertCheck { repo, state, command, caught, exitCode, output, tests, err, anchor, stale }
 Risk     { score (0-100), level (low|medium|high), reasons }
 Proof    { taken, finished, ok, err, stale, repos: [{repo, head, tree, dirty, unchanged,
-           err, stale, checks: [{kind (build|test), command, exitCode, ok, seconds,
+           ci, config (hash of proof mode and commands), err, stale, checks: [{kind (build|test), command, exitCode, ok, seconds,
            output (tail), err}]}],
            pr: {at, links: [{repo, url}],
                 review (off|running|clean|findings|failed|capped),
@@ -644,6 +644,14 @@ in the same second). So committing exactly what was proven keeps the proof,
 and any edit, rebase or new file afterwards makes it stale, in the tab and for
 `fride pr`. Commands that change the tree they prove (a build writing a file
 that is not git-ignored) fail the proof, since what they proved is gone.
+A proof also stands only for the configuration it ran under: a changed proof
+mode (`proof: ci`), build, test or check command makes `fride pr` take it
+again, as does a proof stored before that was recorded.
+
+*Interrupted.* A proof cut short (Ctrl-C, SIGTERM) is no verdict: it stops
+at the repository it was on, records nothing (the stored proof, a green one
+included, stays as it was), adds nothing to the stall brake, and exits
+non-zero.
 
 **`fride pr`** (`pr.go`, `pr_cli.go`) is how an agent opens a pull request.
 The workspace guide sends it there through the `pr` skill, and never to `gh`

@@ -52,9 +52,8 @@ func cmdProof(cfg *config.Config, st *store.Store, args []string) {
 	t := resolveTask(cfg, st, args)
 	ctx, stop := interruptible()
 	defer stop()
-	p := review.TakeProof(ctx, proofTargets(cfg, t), os.Stderr)
-	check(review.SaveProof(cfg, t.Slug, p))
-	brakeProof(cfg, t.Slug, p)
+	p, err := proveAndRecord(ctx, cfg, t.Slug, proofTargets(cfg, t))
+	check(err)
 	if asJSON {
 		b, _ := json.MarshalIndent(p, "", "  ")
 		fmt.Println(string(b))
@@ -65,6 +64,20 @@ func cmdProof(cfg *config.Config, st *store.Store, args []string) {
 		fmt.Fprintln(os.Stderr, "fride: the proof failed: "+proofFailure(p))
 		os.Exit(1)
 	}
+}
+
+// proveAndRecord takes the proof and records it, for the stall brake too. An
+// interrupted run is no verdict: it records nothing and is ErrInterrupted.
+func proveAndRecord(ctx context.Context, cfg *config.Config, slug string, targets []review.Target) (review.Proof, error) {
+	p := review.TakeProof(ctx, targets, os.Stderr)
+	if ctx.Err() != nil {
+		return p, review.ErrInterrupted
+	}
+	if err := review.SaveProof(cfg, slug, p); err != nil {
+		return p, err
+	}
+	brakeProof(cfg, slug, p)
+	return p, nil
 }
 
 func proofFailure(p review.Proof) string {

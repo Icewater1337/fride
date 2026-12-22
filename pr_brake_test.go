@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Icewater1337/fride/internal/config"
 	"github.com/Icewater1337/fride/internal/review"
@@ -110,5 +112,26 @@ func TestBrakeProofSkipsPreExisting(t *testing.T) {
 	}
 	if out := brakeOutput(t, cfg, proof("--- FAIL: TestOld 1"), proof("--- FAIL: TestOld 2")); !strings.Contains(out, "NOT CONVERGING") {
 		t.Fatalf("b's failure should reach the brake, with a's pre-existing output left out of the fingerprint: %q", out)
+	}
+}
+
+// An interrupted `fride proof` records nothing (#357): the green proof stays,
+// and the stall brake's ledger gets no entry.
+func TestAnInterruptedProofIsNoVerdict(t *testing.T) {
+	cfg := &config.Config{StateDir: t.TempDir()}
+	green := review.Proof{OK: true, Taken: time.Now(), Repos: []review.ProofRepo{{Repo: "r"}}}
+	if err := review.SaveProof(cfg, "t1", green); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := proveAndRecord(ctx, cfg, "t1", []review.Target{{RepoSpec: review.RepoSpec{Name: "r", Dir: t.TempDir()}, Test: "true"}}); err != review.ErrInterrupted {
+		t.Fatalf("want ErrInterrupted, got %v", err)
+	}
+	if got := review.LoadProof(cfg, "t1"); !got.OK || !got.Taken.Equal(green.Taken) {
+		t.Errorf("the green proof was replaced: %+v", got)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.StateDir, "merge-safety", "t1.json")); !os.IsNotExist(err) {
+		t.Errorf("the ledger got an entry: %v", err)
 	}
 }
