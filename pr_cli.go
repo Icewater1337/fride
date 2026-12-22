@@ -28,17 +28,6 @@ import (
 // and the push and the forge tool act as the task's git identity, which that
 // process already carries.
 
-// proofTargets are the task's repositories with a worktree, as the review
-// reads them, with their commands from config.json.
-func proofTargets(cfg *config.Config, t *store.Task) []review.Target {
-	var out []review.Target
-	for _, sp := range review.Specs(cfg, t) {
-		rs := cfg.Settings.Repo(sp.Name)
-		out = append(out, review.Target{RepoSpec: sp, Build: rs.Build, Test: rs.Test, Checks: rs.Checks, CI: rs.CIProof()})
-	}
-	return out
-}
-
 // interruptible is a context a Ctrl-C cancels, so a build killed by hand
 // takes its whole process group with it.
 func interruptible() (context.Context, context.CancelFunc) {
@@ -52,7 +41,7 @@ func cmdProof(cfg *config.Config, st *store.Store, args []string) {
 	t := resolveTask(cfg, st, args)
 	ctx, stop := interruptible()
 	defer stop()
-	p, err := proveAndRecord(ctx, cfg, t.Slug, proofTargets(cfg, t))
+	p, err := proveAndRecord(ctx, cfg, t.Slug, review.Targets(cfg, t))
 	check(err)
 	if asJSON {
 		b, _ := json.MarshalIndent(p, "", "  ")
@@ -117,7 +106,7 @@ func cmdPR(cfg *config.Config, st *store.Store, args []string) {
 	}
 	ctx, stop := interruptible()
 	defer stop()
-	res, err := review.OpenPR(ctx, cfg, t.Slug, proofTargets(cfg, t), opt)
+	res, err := review.OpenPR(ctx, cfg, t.Slug, review.Targets(cfg, t), opt)
 	if err == review.ErrProofFailed {
 		brakeProof(cfg, t.Slug, res.Proof)
 		fmt.Print(res.Proof.Markdown())

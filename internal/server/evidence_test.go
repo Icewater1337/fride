@@ -128,7 +128,9 @@ func TestEvidenceCheckNeedsCurrentProof(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := review.SaveProof(s.cfg, "foo", review.Proof{Taken: time.Now(), OK: true, Repos: []review.ProofRepo{{Repo: "api", Tree: tree}}}); err != nil {
+	tk, _ := s.st.Get("foo")
+	cfgHash := review.Targets(s.cfg, tk)[0].ConfigHash()
+	if err := review.SaveProof(s.cfg, "foo", review.Proof{Taken: time.Now(), OK: true, Repos: []review.ProofRepo{{Repo: "api", Tree: tree, Config: cfgHash}}}); err != nil {
 		t.Fatal(err)
 	}
 	if d := s.evidenceCheck("foo"); !d.OK() {

@@ -60,7 +60,7 @@ type ProofRepo struct {
 	// CI marks a repository whose proof is its CI, not a local run.
 	CI     bool    `json:"ci,omitempty"`
 	Checks []Check `json:"checks,omitempty"`
-	// Config is what was proven with (configHash): a proof taken under other
+	// Config is what was proven with (Target.ConfigHash): a proof taken under other
 	// commands, checks or proof mode does not stand for the current ones.
 	Config string `json:"config,omitempty"`
 	// Err says why the repository could not be proven.
@@ -105,9 +105,9 @@ type Target struct {
 	Checks []settings.RepoCheck
 }
 
-// configHash fingerprints what a target's proof runs: its proof mode and
+// ConfigHash fingerprints what a target's proof runs: its proof mode and
 // its commands. Holds compares it, so editing config.json retakes the proof.
-func configHash(t Target) string {
+func (t Target) ConfigHash() string {
 	b, _ := json.Marshal(struct {
 		CI          bool
 		Build, Test string
@@ -222,7 +222,7 @@ func TakeProof(ctx context.Context, targets []Target, progress io.Writer) Proof 
 		if ctx.Err() != nil {
 			break
 		}
-		r := ProofRepo{Repo: t.Name, Config: configHash(t)}
+		r := ProofRepo{Repo: t.Name, Config: t.ConfigHash()}
 		r.Head, _ = git(t.Dir, "rev-parse", "HEAD")
 		tree, err := WorkTree(t.Dir)
 		if err != nil {
@@ -636,7 +636,7 @@ func (p Proof) Holds(targets []Target) bool {
 		have[r.Repo] = r.Config
 	}
 	for _, t := range targets {
-		if c, ok := have[t.Name]; !ok || c != configHash(t) {
+		if c, ok := have[t.Name]; !ok || c != t.ConfigHash() {
 			return false
 		}
 	}
