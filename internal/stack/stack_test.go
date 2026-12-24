@@ -922,3 +922,22 @@ func TestAllocKSkipsASlotWhoseExternalPortIsHeld(t *testing.T) {
 		t.Fatalf("slot 1 was handed out while its proxy port :%d is held", held.Addr().(*net.TCPAddr).Port)
 	}
 }
+
+// setKV and delKey replace the file whole and keep its mode (#360).
+func TestSetKVKeepsTheFileMode(t *testing.T) {
+	p := filepath.Join(t.TempDir(), ".env")
+	if err := os.WriteFile(p, []byte("A=1\nPORT=1\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := setKV(p, "PORT", "8081"); err != nil {
+		t.Fatal(err)
+	}
+	if err := delKey(p, "A"); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(p)
+	fi, _ := os.Stat(p)
+	if string(b) != "PORT=8081\n" || fi.Mode().Perm() != 0o640 {
+		t.Fatalf("%q %v", b, fi.Mode().Perm())
+	}
+}

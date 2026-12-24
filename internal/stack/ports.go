@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Icewater1337/fride/internal/atomicfile"
 	"github.com/Icewater1337/fride/internal/infra"
 )
 
@@ -65,7 +66,17 @@ func setKV(path, key, value string) error {
 		}
 		lines = append(lines, key+"="+value, "")
 	}
-	return os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0o600)
+	return writeKV(path, strings.Join(lines, "\n"))
+}
+
+// writeKV replaces the file whole, keeping its mode (0600 for a new one): a
+// shared-store merge or the service itself must never read it half-written.
+func writeKV(path, s string) error {
+	perm := os.FileMode(0o600)
+	if fi, err := os.Stat(path); err == nil {
+		perm = fi.Mode().Perm()
+	}
+	return atomicfile.Write(path, []byte(s), perm)
 }
 
 // keyOf is the key of a KEY=VALUE line, tolerating `export KEY=` and spaces
@@ -95,7 +106,7 @@ func delKey(path, key string) error {
 		}
 		out = append(out, l)
 	}
-	return os.WriteFile(path, []byte(strings.Join(out, "\n")), 0o600)
+	return writeKV(path, strings.Join(out, "\n"))
 }
 
 func getKV(path, key string) string {

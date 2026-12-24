@@ -239,7 +239,12 @@ func Up(cfg *config.Config, slug string, opt UpOptions) (*Status, error) {
 		if !r.Mode.Local() {
 			continue
 		}
-		w, err := plan.applyFiles(r)
+		// Under the shared-store lock, so a merge running now cannot write back
+		// the file as it was before these keys were set.
+		var w []string
+		if lerr := workspace.WithSharedLock(cfg, func() { w, err = plan.applyFiles(r) }); lerr != nil {
+			err = lerr
+		}
 		warnings = append(warnings, w...)
 		if err != nil {
 			return nil, err

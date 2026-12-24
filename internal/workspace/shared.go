@@ -35,9 +35,11 @@ import (
 // process and across the server and the CLI: two merges of the same file at
 // once would write over each other, and a value lost that way could come back
 // as the old one.
+// The stack takes it too while it writes a task's own keys into such a file
+// (services.*.files), so a merge never reads the file half-way through that.
 var sharedMu sync.Mutex
 
-func withSharedLock(cfg *config.Config, fn func()) error {
+func WithSharedLock(cfg *config.Config, fn func()) error {
 	sharedMu.Lock()
 	defer sharedMu.Unlock()
 	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
@@ -91,7 +93,7 @@ func readKV(path string) (*kvFile, error) {
 	}
 	for i := 0; i < len(phys); i++ {
 		l := phys[i]
-		if _, v, ok := kvLine(l); ok && (strings.HasPrefix(v, `"`) || strings.HasPrefix(v, `'`)) {
+		if _, v, ok := kvLine(l); ok && v != "" && strings.ContainsRune("\"'`", rune(v[0])) {
 			start := i
 			for !closed(v) {
 				if i++; i == len(phys) {
@@ -110,7 +112,8 @@ func readKV(path string) (*kvFile, error) {
 }
 
 // closed tells whether a value that opens a quote also closes it, as dotenv
-// reads it: inside double quotes a backslash escapes the next character.
+// reads it: inside double quotes a backslash escapes the next character;
+// single quotes and backticks have no escapes.
 func closed(v string) bool {
 	q := v[0]
 	for i := 1; i < len(v); i++ {
@@ -165,8 +168,9 @@ func keySum(k, v string) string {
 	return hex.EncodeToString(h[:])
 }
 
-// mergeKV merges main and ws, returning the keys left different.
-func mergeKV(main, ws *kvFile, rec map[string]string, prefix string) (differ []string) {
+// mergeKV merges main and ws, returning the keys left different. The keys in
+// perTask are left alone both ways and kept out of the record.
+func mergeKV(main, ws *kvFile, rec map[string]string, prefix string, perTask map[string]bool) (differ []string) {
 	keys := slices.Sorted(maps.Keys(main.vals))
 	for k := range ws.vals {
 		if _, ok := main.vals[k]; !ok {
@@ -174,6 +178,10 @@ func mergeKV(main, ws *kvFile, rec map[string]string, prefix string) (differ []s
 		}
 	}
 	for _, k := range keys {
+		if perTask[k] {
+			delete(rec, prefix+k)
+			continue
+		}
 		mv, inMain := main.vals[k]
 		wv, inWS := ws.vals[k]
 		switch {
@@ -193,6 +201,37 @@ func mergeKV(main, ws *kvFile, rec map[string]string, prefix string) (differ []s
 		rec[prefix+k] = keySum(k, main.vals[k])
 	}
 	return differ
+}
+
+// perTaskKeys are the keys that any profile's services set in a repository's
+// shared file (services.*.files): the stack writes each task's own value (its
+// port) there, or removes the key on purpose, so merging them would hand one
+// task's port to the main checkout and every other workspace. A service whose
+// dir is not the repository or below it cannot name the file and is skipped.
+func perTaskKeys(cfg *config.Config, name, line string) map[string]bool {
+	keys := map[string]bool{}
+	for _, p := range cfg.Settings.Profiles {
+		for _, sv := range p.Services {
+			repo, sub := sv.Repo, ""
+			if sv.Dir != "" {
+				rest, ok := strings.CutPrefix(sv.Dir, "{{repo.")
+				if repo, sub, ok = strings.Cut(rest, "}}"); !ok {
+					continue
+				}
+			}
+			if repo != name {
+				continue
+			}
+			for f, kv := range sv.Files {
+				if !filepath.IsAbs(f) && filepath.Join(strings.TrimPrefix(sub, "/"), f) == filepath.Clean(line) {
+					for k := range kv {
+						keys[k] = true
+					}
+				}
+			}
+		}
+	}
+	return keys
 }
 
 // shareCandidates are the files of a repository's share list that can be
@@ -221,7 +260,7 @@ func refreshShared(cfg *config.Config, slug string) (changed, notes []string) {
 	if !slices.ContainsFunc(cfg.Repos, func(r config.Repo) bool { return len(cfg.Settings.Repo(r.Name).Share) > 0 }) {
 		return nil, nil
 	}
-	err := withSharedLock(cfg, func() { changed, notes = mergeShared(cfg, slug) })
+	err := WithSharedLock(cfg, func() { changed, notes = mergeShared(cfg, slug) })
 	if err != nil {
 		notes = append(notes, "shared files not merged: "+err.Error())
 	}
@@ -266,6 +305,7 @@ func mergeShared(cfg *config.Config, slug string) (changed, notes []string) {
 // the new one.
 func shareOne(cfg *config.Config, repo config.Repo, line string, order []string, slug string) (changed bool, notes []string) {
 	key := repo.Name + "/" + line
+	perTask := perTaskKeys(cfg, repo.Name, line)
 	main, err := readKV(filepath.Join(repo.Main, line))
 	if err != nil {
 		return false, []string{fmt.Sprintf("%s: the main checkout's was not merged: %v", key, err)}
@@ -278,7 +318,7 @@ func shareOne(cfg *config.Config, repo config.Repo, line string, order []string,
 		}
 		rec := readCopied(cfg.WorkspaceDir(ws))
 		before := maps.Clone(rec)
-		differ := mergeKV(main, f, rec, key+"#")
+		differ := mergeKV(main, f, rec, key+"#", perTask)
 		if main.dirty {
 			if err := main.write(); err != nil {
 				return changed, append(notes, fmt.Sprintf("%s: the main checkout's could not be written: %v", key, err))

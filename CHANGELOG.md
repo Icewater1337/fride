@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Shared files (`share`): a key a profile's service sets in the file
+  (`services.*.files`, such as `PORT`) is no longer merged, so one task's port
+  no longer reaches the main checkout and the other workspaces, and a key the
+  stack removed is not put back (#360). Those keys are now written atomically
+  and under the merge's lock. A main checkout that already got a task's port
+  keeps it; fix it by hand. A backtick-quoted value over several lines is kept
+  whole (#361).
 - AI review: a file over the line cap (3,000 lines, or past the 40,000-line
   budget) is now given to the pass by its path, for the model to Read from
   disk, instead of being left out silently. A capped file no group covers is
