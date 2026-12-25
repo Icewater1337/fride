@@ -556,9 +556,23 @@ func applyWIP(wt, c string) error { return wip.Apply(wt, c) }
 // deleting it would lose it on both computers. The sidecar goes regardless, or
 // the store would adopt the task straight back from what is left. The branches
 // stay — they are the user's — and so do the snapshot refs, for a while, as a
-// way back.
+// way back. The journal, the review state and the transcripts that travelled
+// go too: left here they would become those of the next task to take this id.
 func Forget(cfg *config.Config, m *Manifest) (kept []string, err error) {
 	ws := cfg.WorkspaceDir(m.Task.Slug)
+	// An empty or path-like slug would aim the RemoveAll at every task's journal.
+	if s := m.Task.Slug; s == "" || s != filepath.Base(s) || s == "." || s == ".." {
+		return nil, fmt.Errorf("bad task id %q", s)
+	}
+	if err := os.RemoveAll(journal.Dir(cfg, m.Task.Slug)); err != nil {
+		return nil, err
+	}
+	review.RemoveState(cfg, m.Task.Slug)
+	for _, t := range m.Transcripts {
+		if err := os.Remove(t.File); err != nil && !os.IsNotExist(err) {
+			return nil, err
+		}
+	}
 	// The worktrees Detach set aside: the target has the task now. Their
 	// ignored files go, as worktree removal always took them; the target has
 	// its own local config.
@@ -640,6 +654,12 @@ func Check(cfg *config.Config, st *store.Store, slug string, repos []string) []s
 		problems = append(problems, "a task "+slug+" already exists here")
 	} else if _, err := os.Stat(cfg.WorkspaceDir(slug)); err == nil {
 		problems = append(problems, cfg.WorkspaceDir(slug)+" already exists here")
+	}
+	// Finish would merge the arriving log and review into what is left there.
+	for _, d := range []string{journal.Dir(cfg, slug), review.Dir(cfg, slug)} {
+		if des, err := os.ReadDir(d); err == nil && len(des) > 0 {
+			problems = append(problems, d+" holds what an earlier task "+slug+" left")
+		}
 	}
 	for _, r := range repos {
 		if _, ok := cfg.Repo(r); !ok {
