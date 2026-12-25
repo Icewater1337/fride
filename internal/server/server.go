@@ -1041,10 +1041,12 @@ func (s *Server) handleTask(w http.ResponseWriter, r *http.Request) {
 		// written at Done or on an explicit generate, and "open the document"
 		// should show what it says now, not what it said last time.
 		repos := make([]string, 0, len(t.Repos))
+		bases := map[string]string{}
 		for _, r := range t.Repos {
 			repos = append(repos, r.Name)
+			bases[r.Name] = r.BaseRef
 		}
-		md, err := journal.Compose(s.cfg, slug, journal.Options{Name: t.Name, Repos: repos})
+		md, err := journal.Compose(s.cfg, slug, journal.Options{Name: t.Name, Repos: repos, Bases: bases})
 		if err != nil {
 			writeErr(w, 500, err)
 			return
@@ -1482,19 +1484,23 @@ func (s *Server) publishLedger(t *store.Task) {
 
 func rationaleOptions(t *store.Task) journal.Options {
 	repos := make([]string, 0, len(t.Repos))
+	bases := map[string]string{}
 	for _, r := range t.Repos {
 		repos = append(repos, r.Name)
+		bases[r.Name] = r.BaseRef
 	}
-	return journal.Options{Name: t.Name, Repos: repos}
+	return journal.Options{Name: t.Name, Repos: repos, Bases: bases}
 }
 
 // writeRationale composes the workspace's design-rationale document.
 func (s *Server) writeRationale(t *store.Task, narrate bool) (string, error) {
 	repos := make([]string, 0, len(t.Repos))
+	bases := map[string]string{}
 	for _, r := range t.Repos {
 		repos = append(repos, r.Name)
+		bases[r.Name] = r.BaseRef
 	}
-	opt := journal.Options{Name: t.Name, Repos: repos}
+	opt := journal.Options{Name: t.Name, Repos: repos, Bases: bases}
 	if narrate {
 		doc, err := journal.Compose(s.cfg, t.Slug, opt)
 		if err != nil {
