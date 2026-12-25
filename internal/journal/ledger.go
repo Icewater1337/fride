@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -257,7 +258,7 @@ func appendLedgerLog(dir, rel, name string, existed bool) error {
 		verb, what = "Update", "Updated the"
 	}
 	line := fmt.Sprintf("**%s**: %s rationale for [%s](/%s).", verb, what, name, filepath.ToSlash(rel))
-	body := MergeLog(string(old), time.Now().Format("2006-01-02"), []string{line})
+	body := MergeLog(string(old), now().Format("2006-01-02"), []string{line})
 	return os.WriteFile(path, []byte(body), 0o644)
 }
 
@@ -309,9 +310,7 @@ func Publish(cfg *config.Config, slug string, opt Options) (*Published, error) {
 		}
 	}
 
-	// By year: a flat folder of every task ever is unreadable after the first
-	// hundred.
-	rel := filepath.Join(c.dir, time.Now().Format("2006"), slug+".md")
+	rel := ledgerPath(dir, c, slug, topic)
 	p := &Published{Path: filepath.ToSlash(rel)}
 	if p.Skipped, err = record(dir, c, rel, doc, slug, title(opt, slug), topic); err != nil {
 		return nil, err
@@ -371,6 +370,31 @@ func Publish(cfg *config.Config, slug string, opt Options) (*Published, error) {
 	return p, nil
 }
 
+// now is the clock; tests move it across a year.
+var now = time.Now
+
+// ledgerPath is where the task's document lives: where an earlier publish put
+// it, in whatever year that was (on main or on the task's pending branch), so
+// a re-publish updates it in place; else under the current year — by year
+// because a flat folder of every task ever is unreadable after the first
+// hundred.
+func ledgerPath(dir string, c *ledgerConf, slug, topic string) string {
+	if found, _ := filepath.Glob(filepath.Join(dir, c.dir, "*", slug+".md")); len(found) > 0 {
+		if rel, err := filepath.Rel(dir, found[0]); err == nil {
+			return rel
+		}
+	}
+	if c.push == "branch" {
+		out, _ := run(dir, nil, "ls-tree", "-r", "--name-only", "origin/"+topic, "--", filepath.ToSlash(c.dir))
+		for _, f := range strings.Split(out, "\n") {
+			if path.Base(f) == slug+".md" && path.Dir(path.Dir(f)) == path.Clean(filepath.ToSlash(c.dir)) {
+				return filepath.FromSlash(f)
+			}
+		}
+	}
+	return filepath.Join(c.dir, now().Format("2006"), slug+".md")
+}
+
 // lostRaceRe matches a direct push rejected only because the remote moved on;
 // "[remote rejected]" (a hook) does not match, and is not retried.
 var lostRaceRe = regexp.MustCompile(`\[rejected\]|non-fast-forward|fetch first`)
@@ -400,6 +424,8 @@ func record(dir string, c *ledgerConf, rel, doc, slug, name, topic string) (stri
 	if prev != "" && sameDocument(prev, doc) {
 		return unchanged, nil
 	}
+	// Sent before but its merge still pending: an update, not a second create.
+	existed = existed || prev != ""
 	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 		return "", err
 	}

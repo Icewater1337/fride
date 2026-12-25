@@ -1,6 +1,8 @@
 package journal
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -66,5 +68,49 @@ func TestComposeListsFollowupsFound(t *testing.T) {
 	}
 	if strings.Count(out, "TestUpload is flaky") != 1 {
 		t.Errorf("a follow-up appears in another section too:\n%s", out)
+	}
+}
+
+// "What changed" diffs a task against the base it was cut from, and says the
+// base is unknown when none resolves rather than that there are no commits
+// (issue #366).
+func TestComposeDiffsAgainstTheTasksBase(t *testing.T) {
+	root := t.TempDir()
+	cfg := &config.Config{StateDir: filepath.Join(root, "state"), WorkspaceRoot: filepath.Join(root, "ws")}
+	commit := func(dir, msg string) {
+		if err := os.WriteFile(filepath.Join(dir, msg+".txt"), []byte(msg), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gitT(t, dir, "add", "-A")
+		gitT(t, dir, "commit", "-qm", msg)
+	}
+	seed := filepath.Join(root, "seed")
+	gitT(t, root, "init", "-q", "-b", "main", seed)
+	commit(seed, "init")
+	gitT(t, seed, "checkout", "-qb", "develop")
+	commit(seed, "develop-one")
+	commit(seed, "develop-two")
+	wt := cfg.RepoDir("t", "api")
+	gitT(t, root, "clone", "-q", seed, wt)
+	gitT(t, wt, "checkout", "-qb", "feat", "origin/develop")
+	commit(wt, "the-task")
+
+	out, err := Compose(cfg, "t", Options{Repos: []string{"api"}, Bases: map[string]string{"api": "develop"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "diffed against `origin/develop`: 1 file(s)") || !strings.Contains(out, "the-task") ||
+		strings.Contains(out, "develop-one") {
+		t.Errorf("not diffed against the task's base:\n%s", out)
+	}
+
+	// No remote and no base: nothing to diff against.
+	gitT(t, wt, "remote", "remove", "origin")
+	out, err = Compose(cfg, "t", Options{Repos: []string{"api"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "No commits on this branch") || !strings.Contains(out, "Base unknown") {
+		t.Errorf("an unresolved base should say so:\n%s", out)
 	}
 }

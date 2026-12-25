@@ -1498,10 +1498,12 @@ func cmdRationale(cfg *config.Config, st *store.Store, args []string) {
 	publish, args := flagBool(args, "--publish")
 	t := resolveTask(cfg, st, args)
 	repos := make([]string, 0, len(t.Repos))
+	bases := map[string]string{}
 	for _, r := range t.Repos {
 		repos = append(repos, r.Name)
+		bases[r.Name] = r.BaseRef
 	}
-	opt := journal.Options{Name: t.Name, Repos: repos}
+	opt := journal.Options{Name: t.Name, Repos: repos, Bases: bases}
 
 	if narrate {
 		doc, err := journal.Compose(cfg, t.Slug, opt)

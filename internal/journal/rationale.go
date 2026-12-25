@@ -39,7 +39,7 @@ func git(dir string, args ...string) (string, error) {
 }
 
 // mine collects what git can tell us for certain about each repo in the task.
-func mine(cfg *config.Config, slug string, repos []string) []Fact {
+func mine(cfg *config.Config, slug string, repos []string, bases map[string]string) []Fact {
 	var out []Fact
 	for _, name := range repos {
 		wt := cfg.RepoDir(slug, name)
@@ -51,16 +51,21 @@ func mine(cfg *config.Config, slug string, repos []string) []Fact {
 		// branch the work is not on makes it wrong where it matters most.
 		branch, _ := git(wt, "rev-parse", "--abbrev-ref", "HEAD")
 		f := Fact{Repo: name, Branch: branch}
-		// Compare against the merge-base with the branch's origin default, so the
-		// diff is the task's own work rather than everything since the fork.
-		base := "origin/main"
+		// Compare against the merge-base with the base the task was cut from, so
+		// the diff is the task's own work rather than everything since the fork,
+		// nor what that base has that the default branch does not.
+		dir := wt
 		if r, ok := cfg.Repo(name); ok {
-			if d, err := git(r.Main, "symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"); err == nil && d != "" {
-				base = d
+			dir = r.Main
+		}
+		base, mb := "", ""
+		for _, b := range baseCandidates(dir, bases[name], branch) {
+			if m, err := git(wt, "merge-base", "HEAD", b); err == nil && m != "" {
+				base, mb = b, m
+				break
 			}
 		}
-		mb, err := git(wt, "merge-base", "HEAD", base)
-		if err != nil || mb == "" {
+		if mb == "" {
 			out = append(out, f)
 			continue
 		}
@@ -83,6 +88,23 @@ func mine(cfg *config.Config, slug string, repos []string) []Fact {
 		out = append(out, f)
 	}
 	return out
+}
+
+// baseCandidates are the refs to diff a branch against, best first: the
+// task's own base (its origin copy, else as named), or without one origin's
+// default branch, origin/main, origin/master. A base naming the branch itself
+// (a task that continued an existing branch) would diff it against itself, so
+// it counts as none.
+func baseCandidates(mainDir, baseRef, branch string) []string {
+	own := baseRef == branch || baseRef == "origin/"+branch || baseRef == "HEAD"
+	if baseRef != "" && !own {
+		return []string{"origin/" + baseRef, baseRef}
+	}
+	var c []string
+	if d, err := git(mainDir, "symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"); err == nil && d != "" {
+		c = append(c, d)
+	}
+	return append(c, "origin/main", "origin/master")
 }
 
 // DocPath is where the document goes: one file for the whole workspace, inside
@@ -113,9 +135,10 @@ func DocPath(cfg *config.Config, slug string, repos []string) (string, string) {
 }
 
 type Options struct {
-	Name    string   // human task name
-	Repos   []string // every repo in the workspace
-	Narrate string   // optional model-written narrative, already generated
+	Name    string            // human task name
+	Repos   []string          // every repo in the workspace
+	Bases   map[string]string // repo -> the base ref the task was cut from
+	Narrate string            // optional model-written narrative, already generated
 }
 
 // Compose builds the Markdown.
@@ -124,7 +147,7 @@ func Compose(cfg *config.Config, slug string, opt Options) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	facts := mine(cfg, slug, opt.Repos)
+	facts := mine(cfg, slug, opt.Repos, opt.Bases)
 
 	var b strings.Builder
 	title := opt.Name
@@ -226,6 +249,10 @@ func Compose(cfg *config.Config, slug string, opt Options) (string, error) {
 		if f.Base != "" {
 			fmt.Fprintf(&b, "**[mined]** branch `%s`, diffed against `%s`: %d file(s), +%d / -%d\n\n",
 				f.Branch, f.Base, f.Files, f.Added, f.Removed)
+		}
+		if f.Base == "" {
+			fmt.Fprintf(&b, "_Base unknown: no base ref of branch `%s` resolved, so its commits and diffstat were not mined._\n\n", f.Branch)
+			continue
 		}
 		if len(f.Commits) == 0 {
 			b.WriteString("_No commits on this branch._\n\n")

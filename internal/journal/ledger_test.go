@@ -265,3 +265,42 @@ func TestPublishDirectOtherPushErrorIsNotRetried(t *testing.T) {
 		t.Errorf("pushed %d times, want 1", calls)
 	}
 }
+
+// A task published in one year and re-published in the next keeps one
+// document: the first year's, updated in place, listed once in the index.
+func TestRepublishInANewYearUpdatesTheSameDocument(t *testing.T) {
+	defer func(old func() time.Time) { now = old }(now)
+	for _, push := range []string{"direct", "branch"} {
+		t.Run(push, func(t *testing.T) {
+			cfg, bare := ledgerCfg(t, &settings.Ledger{Push: push, Author: "Jane Doe <jane@example.com>"}, true)
+			now = func() time.Time { return time.Date(2026, 12, 30, 12, 0, 0, 0, time.Local) }
+			if _, err := Publish(cfg, "proj-42", Options{}); err != nil {
+				t.Fatal(err)
+			}
+			now = func() time.Time { return time.Date(2027, 1, 2, 12, 0, 0, 0, time.Local) }
+			if p, err := Publish(cfg, "proj-42", Options{}); err != nil || p.Skipped == "" {
+				t.Fatalf("an unchanged re-publish in the new year: %+v, %v", p, err)
+			}
+			if err := Append(cfg, "proj-42", Entry{Kind: KindDecision, Text: "second", Why: "more", Time: time.Now()}); err != nil {
+				t.Fatal(err)
+			}
+			p, err := Publish(cfg, "proj-42", Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p.Path != "rationale/2026/proj-42.md" {
+				t.Errorf("path = %q, want the first year's document", p.Path)
+			}
+			ref := map[string]string{"direct": "main", "branch": "rationale/proj-42"}[push]
+			if files := gitT(t, bare, "ls-tree", "-r", "--name-only", ref); strings.Count(files, "proj-42.md") != 1 {
+				t.Errorf("want one document:\n%s", files)
+			}
+			if idx := gitT(t, bare, "show", ref+":index.md"); strings.Count(idx, "proj-42.md") != 1 {
+				t.Errorf("the index lists the task other than once:\n%s", idx)
+			}
+			if lg := gitT(t, bare, "show", ref+":log.md"); !strings.Contains(lg, "**Update**") {
+				t.Errorf("the re-publish was not logged as an update:\n%s", lg)
+			}
+		})
+	}
+}
