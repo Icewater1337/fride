@@ -432,3 +432,45 @@ func TestDetachFailurePutsBack(t *testing.T) {
 		t.Errorf("app lost its index:\n%s", status)
 	}
 }
+
+// #364: once the target has the task, the source keeps none of its journal,
+// review state or transcripts, which the next task with this id would inherit;
+// and a target with such leftovers refuses the id.
+func TestForgetRemovesJournalReviewAndTranscripts(t *testing.T) {
+	src, dst, task := oneRepoTask(t, true)
+	ws := src.cfg.WorkspaceDir("t1")
+	jdir := filepath.Join(src.cfg.StateDir, "journal", "t1")
+	rdir := filepath.Join(src.cfg.StateDir, "review", "t1")
+	write(t, filepath.Join(jdir, "entries.jsonl"), `{"kind":"decision","text":"x"}`+"\n")
+	write(t, filepath.Join(rdir, "viewed.json"), "{}\n")
+	tr := filepath.Join(src.cfg.Home, ".claude", "projects", strings.NewReplacer("/", "-", ".", "-", "_", "-").Replace(ws), "s.jsonl")
+	write(t, tr, `{"type":"user","uuid":"u0","cwd":"`+ws+`","sessionId":"s","timestamp":"2026-01-01T00:00:00Z"}`+"\n")
+	m := moveIt(t, src, dst, task)
+	if len(m.Transcripts) != 1 {
+		t.Fatalf("transcripts in the snapshot = %v", m.Transcripts)
+	}
+	if _, err := Forget(src.cfg, m); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{jdir, rdir, tr} {
+		if _, err := os.Lstat(p); !os.IsNotExist(err) {
+			t.Errorf("%s is still on the source", p)
+		}
+	}
+
+	// The target, had the task never arrived but its log had: Check refuses.
+	if err := dst.st.Delete("t1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(dst.cfg.WorkspaceDir("t1")); err != nil {
+		t.Fatal(err)
+	}
+	if p := Check(dst.cfg, dst.st, "t1", []string{"app"}); len(p) != 2 {
+		t.Errorf("Check with a journal and review left = %v, want two problems", p)
+	}
+	_ = os.RemoveAll(filepath.Join(dst.cfg.StateDir, "journal", "t1"))
+	_ = os.RemoveAll(filepath.Join(dst.cfg.StateDir, "review", "t1"))
+	if p := Check(dst.cfg, dst.st, "t1", []string{"app"}); len(p) != 0 {
+		t.Errorf("Check on a free id = %v", p)
+	}
+}
