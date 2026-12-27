@@ -984,3 +984,36 @@ func TestDownKillsAGroupWhoseLeaderExited(t *testing.T) {
 		}
 	}
 }
+
+// A status poll could retire a live launcher's pid file: reading it between
+// spawn's truncate and write (empty), or renaming the file spawn had just
+// written over the dead one it judged. Down then never stopped the launcher.
+func TestALiveLaunchersPidFileIsNotRetired(t *testing.T) {
+	e := newEnv(t, portless(), "backend")
+	live := sleeper(t, true)
+	pidPath, exitedPath, _ := launchPaths(e.cfg, "t1", "api")
+	kept := func(what string) {
+		t.Helper()
+		if _, err := os.Stat(pidPath); err != nil {
+			t.Errorf("%s: the pid file was retired", what)
+		}
+		if _, err := os.Stat(exitedPath); err == nil {
+			t.Errorf("%s: the launcher was recorded as exited", what)
+		}
+	}
+
+	writePID(t, e.cfg, "t1", "api", "")
+	launchOf(e.cfg, "t1", "api")
+	kept("a pid file being written")
+
+	dead := sleeper(t, true)
+	writePID(t, e.cfg, "t1", "api", launcherOf(dead.pid).String())
+	_ = dead.cmd.Process.Kill()
+	dead.exited(5 * time.Second)
+	judged = func() { writePID(t, e.cfg, "t1", "api", launcherOf(live.pid).String()) }
+	t.Cleanup(func() { judged = func() {} })
+	if ln := launchOf(e.cfg, "t1", "api"); ln.state != launchRunning || ln.l.pid != live.pid {
+		t.Errorf("a pid file replaced after the old one was judged dead reads %+v, want the new launcher running", ln)
+	}
+	kept("a pid file replaced by spawn")
+}
