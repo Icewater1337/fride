@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -940,4 +941,79 @@ func TestSetKVKeepsTheFileMode(t *testing.T) {
 	if string(b) != "PORT=8081\n" || fi.Mode().Perm() != 0o640 {
 		t.Fatalf("%q %v", b, fi.Mode().Perm())
 	}
+}
+
+// Down used to SIGKILL a launcher's group only while its leader was alive. A
+// leader that exited on SIGTERM left a member that ignores SIGTERM running
+// after the stack was down.
+func TestDownKillsAGroupWhoseLeaderExited(t *testing.T) {
+	e := newEnv(t, portless(), "backend")
+	prev := launcherGrace
+	launcherGrace = 300 * time.Millisecond
+	t.Cleanup(func() { launcherGrace = prev })
+
+	pidFile := filepath.Join(t.TempDir(), "stubborn")
+	cmd := exec.Command("sh", "-c", `sh -c 'trap "" TERM; echo $$ > `+pidFile+`; exec sleep 60' & exec sleep 60`)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	leader := cmd.Process.Pid
+	go func() { _ = cmd.Wait() }()
+	t.Cleanup(func() { _ = syscall.Kill(-leader, syscall.SIGKILL) })
+
+	var stubborn int
+	for deadline := time.Now().Add(5 * time.Second); stubborn == 0; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the SIGTERM-ignoring child never started")
+		}
+		b, _ := os.ReadFile(pidFile)
+		stubborn, _ = strconv.Atoi(strings.TrimSpace(string(b)))
+	}
+	writePID(t, e.cfg, "t1", "api", launcherOf(leader).String())
+
+	if _, err := Down(e.cfg, "t1"); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if _, err := procStart(stubborn); errors.Is(err, errNoProcess) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pid %d, which ignores SIGTERM, outlived Down", stubborn)
+		}
+	}
+}
+
+// A status poll could retire a live launcher's pid file: reading it between
+// spawn's truncate and write (empty), or renaming the file spawn had just
+// written over the dead one it judged. Down then never stopped the launcher.
+func TestALiveLaunchersPidFileIsNotRetired(t *testing.T) {
+	e := newEnv(t, portless(), "backend")
+	live := sleeper(t, true)
+	pidPath, exitedPath, _ := launchPaths(e.cfg, "t1", "api")
+	kept := func(what string) {
+		t.Helper()
+		if _, err := os.Stat(pidPath); err != nil {
+			t.Errorf("%s: the pid file was retired", what)
+		}
+		if _, err := os.Stat(exitedPath); err == nil {
+			t.Errorf("%s: the launcher was recorded as exited", what)
+		}
+	}
+
+	writePID(t, e.cfg, "t1", "api", "")
+	launchOf(e.cfg, "t1", "api")
+	kept("a pid file being written")
+
+	dead := sleeper(t, true)
+	writePID(t, e.cfg, "t1", "api", launcherOf(dead.pid).String())
+	_ = dead.cmd.Process.Kill()
+	dead.exited(5 * time.Second)
+	judged = func() { writePID(t, e.cfg, "t1", "api", launcherOf(live.pid).String()) }
+	t.Cleanup(func() { judged = func() {} })
+	if ln := launchOf(e.cfg, "t1", "api"); ln.state != launchRunning || ln.l.pid != live.pid {
+		t.Errorf("a pid file replaced after the old one was judged dead reads %+v, want the new launcher running", ln)
+	}
+	kept("a pid file replaced by spawn")
 }

@@ -1,6 +1,7 @@
 package stack
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -8,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/Icewater1337/fride/internal/config"
 )
@@ -84,6 +87,9 @@ func (l launcher) signal(sig syscall.Signal) bool {
 	return true
 }
 
+// groupAlive reports whether any process of the group led by pid is left.
+func groupAlive(pid int) bool { return pid > 0 && syscall.Kill(-pid, 0) == nil }
+
 // What is known about a source service's launcher, from the files in the
 // task's pids directory:
 //
@@ -125,7 +131,26 @@ func launchOf(cfg *config.Config, slug, name string) launch {
 		if l.alive() {
 			return launch{state: launchRunning, l: l}
 		}
-		_ = os.Rename(pidPath, exitedPath)
+		if l.pid <= 0 {
+			// Half written, by a FrIDE that did not write it whole: nothing
+			// to judge yet, and nothing spawn would not overwrite.
+			return launch{}
+		}
+		judged()
+		again := false
+		_ = withPidsLock(cfg, slug, func() error {
+			// spawn writes the pid file under the same lock: retire the file
+			// judged dead, never one it wrote since.
+			if now, err := os.ReadFile(pidPath); err == nil && bytes.Equal(now, b) {
+				_ = os.Rename(pidPath, exitedPath)
+			} else {
+				again = true
+			}
+			return nil
+		})
+		if again {
+			return launchOf(cfg, slug, name)
+		}
 		return launch{state: launchExited, l: l}
 	}
 	if b, err := os.ReadFile(refusedPath); err == nil {
@@ -135,6 +160,23 @@ func launchOf(cfg *config.Config, slug, name string) launch {
 		return launch{state: launchExited, l: parseLauncher(string(b))}
 	}
 	return launch{}
+}
+
+// judged runs between judging a launcher dead and retiring its pid file: a
+// test's way into that window.
+var judged = func() {}
+
+// withPidsLock runs fn holding the lock on the task's pids directory, or
+// without it when it cannot be taken: losing a pid file is worse than the race.
+func withPidsLock(cfg *config.Config, slug string, fn func() error) error {
+	_, dir := runDirs(cfg, slug)
+	if f, err := os.Open(dir); err == nil {
+		defer f.Close()
+		if unix.Flock(int(f.Fd()), unix.LOCK_EX) == nil {
+			defer unix.Flock(int(f.Fd()), unix.LOCK_UN)
+		}
+	}
+	return fn()
 }
 
 // runningLaunchers returns every launcher of the task still running, by
