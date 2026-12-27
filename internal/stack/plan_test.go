@@ -106,6 +106,39 @@ func TestResolveModes(t *testing.T) {
 	}
 }
 
+// {{url.X}} is X's own URL whatever the names sort as (#374), a cycle falls
+// back to localhost:<port>, and a service that ends up Absent lends nothing.
+func TestURLRefsIgnoreNameOrder(t *testing.T) {
+	s := profile()
+	svcs := s.Profiles["local"].Services
+	svcs["admin"] = &settings.Service{Repo: "backend", Run: "./admin", Port: 7000, URL: "{{url.gateway}}/admin"}
+	svcs["gateway"] = &settings.Service{Repo: "backend", Run: "./gw", Port: 7100, URL: "http://gw.localhost:{{port}}"}
+	svcs["cyc-a"] = &settings.Service{Repo: "backend", Run: "./a", Port: 7200, URL: "{{url.cyc-b}}/a"}
+	svcs["cyc-b"] = &settings.Service{Repo: "backend", Run: "./b", Port: 7300, URL: "{{url.cyc-a}}/b"}
+	svcs["board"] = &settings.Service{Repo: "backend", Run: "./board", Port: 7400, URL: "{{url.zgone}}/x"}
+	// zgone's dir is a repo the task lacks, so the dir pass turns it Absent.
+	svcs["zgone"] = &settings.Service{Run: "./gone", Port: 7500, Dir: "{{repo.worker}}"}
+	e := newEnv(t, s, "backend", "frontend")
+	p, err := Resolve(e.cfg, "t1", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"admin": "http://gw.localhost:7101/admin",
+		"cyc-a": "http://localhost:7201/b/a", // cyc-b met cyc-a mid-expansion: localhost fallback
+		"cyc-b": "http://localhost:7201/b",
+		"board": "", // zgone is Absent: no port to lend
+	}
+	for name, w := range want {
+		if got := p.Services[name].URL; got != w {
+			t.Errorf("%s URL = %q, want %q", name, got, w)
+		}
+	}
+	if r := p.Services["zgone"]; r.Mode != ModeAbsent {
+		t.Errorf("zgone = %s, want absent", r.Mode)
+	}
+}
+
 func TestScopeOverridesAndCheckedOutRepoWins(t *testing.T) {
 	e := newEnv(t, profile(), "backend", "frontend", "worker")
 	e.sidecar(t, TaskOpts{Scopes: map[string]string{"db": "task", "worker": "off"}})

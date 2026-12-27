@@ -198,18 +198,43 @@ func resolveWith(cfg *config.Config, slug string, k int, o TaskOpts) (*Plan, err
 				r.Dir = dir
 			}
 		}
-		if r.Port > 0 {
-			u := r.Spec.URL
-			if u == "" || r.Mode == ModeShared {
-				u = "http://localhost:" + strconv.Itoa(r.Port)
-			}
-			if v, err := p.Expand(sn, u); err == nil {
-				r.URL = v
-			}
+	}
+	// URLs last, once every service's port and Absent are settled, so that
+	// {{url.X}} gives X's own URL whatever the names and an Absent X lends nothing.
+	seen := map[string]bool{}
+	for _, sn := range prof.ServiceNames() {
+		if r := p.Services[sn]; r != nil {
+			p.setURL(r, seen)
 		}
 	}
 	p.Order = startOrder(prof)
 	return p, nil
+}
+
+// setURL expands r's URL, first settling the URLs of the services it refers
+// to. seen is the cycle guard: a service met again while its own URL is being
+// worked out has none yet, so the reference falls back to localhost:<port>.
+func (p *Plan) setURL(r *Resolved, seen map[string]bool) {
+	if r.Port <= 0 || seen[r.Name] {
+		return
+	}
+	seen[r.Name] = true
+	u := r.Spec.URL
+	if u == "" || r.Mode == ModeShared {
+		u = "http://localhost:" + strconv.Itoa(r.Port)
+	}
+	look := p.lookup(r.Name)
+	v, err := settings.Expand(u, func(name string) (string, bool, error) {
+		if ns, key, err := settings.SplitVar(name); err == nil && ns == "url" {
+			if d := p.Services[key]; d != nil {
+				p.setURL(d, seen)
+			}
+		}
+		return look(name)
+	})
+	if err == nil {
+		r.URL = v
+	}
 }
 
 func (p *Plan) dir(r *Resolved) (string, error) {
