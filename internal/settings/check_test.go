@@ -96,6 +96,16 @@ func TestSharedContainerInsideARange(t *testing.T) {
 	wantError(t, s, "shared container port 8095")
 }
 
+// A task can switch any container to shared at run time (#373).
+func TestContainerPortInsideARangeAnyScope(t *testing.T) {
+	for _, scope := range []string{"task", "off"} {
+		s := fixture(t)
+		s.Profiles["local"].Compose = &Compose{Files: []string{"{{main.backend}}/compose.yml"}}
+		s.Profiles["local"].Services["db"] = &Service{Port: 5500, Container: &Container{Scope: scope, Port: 8091}}
+		wantError(t, s, "shared container port 8091")
+	}
+}
+
 func TestUnknownTemplateReferences(t *testing.T) {
 	s := fixture(t)
 	s.Profiles["local"].Services["web"].Env["X"] = "{{ports.nope}}"

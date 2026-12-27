@@ -403,7 +403,8 @@ func (s *Settings) checkPorts() []Problem {
 			if sv.Port > 0 {
 				bases[sv.Port] = append(bases[sv.Port], where)
 			}
-			if c := sv.Container; c != nil && c.Port > 0 && c.Scope != "task" && c.Scope != "off" {
+			// Any scope: a task can switch it to shared at run time, and "task" without a base port runs shared.
+			if c := sv.Container; c != nil && c.Port > 0 {
 				shared[c.Port] = append(shared[c.Port], where)
 			}
 		}
