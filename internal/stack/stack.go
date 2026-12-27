@@ -526,8 +526,8 @@ func runStop(cfg *config.Config, slug string, s recordedService) error {
 
 // launcherGrace is how long a launcher's process group gets to exit after
 // SIGTERM before it is killed. Reaping the ports usually took that long
-// already.
-const launcherGrace = 10 * time.Second
+// already. A variable so a test need not wait for it.
+var launcherGrace = 10 * time.Second
 
 // Down stops the task: signal the recorded process groups, reap by port what
 // the task started, stop its own containers, and hand the slot back. It stops
@@ -567,9 +567,11 @@ func Down(cfg *config.Config, slug string) (*Status, error) {
 		}
 	}
 
-	launchers := runningLaunchers(cfg, slug)
-	for _, l := range launchers {
-		l.signal(syscall.SIGTERM)
+	var termed []launcher
+	for _, l := range runningLaunchers(cfg, slug) {
+		if l.signal(syscall.SIGTERM) {
+			termed = append(termed, l)
+		}
 	}
 	for _, s := range services {
 		if s.Mode != ModeSource || s.Port <= 0 || !s.Started {
@@ -580,11 +582,16 @@ func Down(cfg *config.Config, slug string) (*Status, error) {
 		}
 	}
 	deadline := time.Now().Add(launcherGrace)
-	for _, l := range launchers {
-		for l.alive() && time.Now().Before(deadline) {
-			time.Sleep(200 * time.Millisecond)
+	// By group, not by leader: the leader can exit on SIGTERM while a member
+	// that ignores it runs on. A group id is not reused while the group has a
+	// member, so kill(-pid, 0) still names the group signalled above.
+	for _, l := range termed {
+		for groupAlive(l.pid) && time.Now().Before(deadline) {
+			time.Sleep(100 * time.Millisecond)
 		}
-		l.signal(syscall.SIGKILL)
+		if groupAlive(l.pid) {
+			_ = syscall.Kill(-l.pid, syscall.SIGKILL)
+		}
 	}
 
 	// Only this task's own containers. The shared ones are left on purpose:

@@ -84,6 +84,9 @@ func (l launcher) signal(sig syscall.Signal) bool {
 	return true
 }
 
+// groupAlive reports whether any process of the group led by pid is left.
+func groupAlive(pid int) bool { return pid > 0 && syscall.Kill(-pid, 0) == nil }
+
 // What is known about a source service's launcher, from the files in the
 // task's pids directory:
 //

@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -939,5 +940,47 @@ func TestSetKVKeepsTheFileMode(t *testing.T) {
 	fi, _ := os.Stat(p)
 	if string(b) != "PORT=8081\n" || fi.Mode().Perm() != 0o640 {
 		t.Fatalf("%q %v", b, fi.Mode().Perm())
+	}
+}
+
+// Down used to SIGKILL a launcher's group only while its leader was alive. A
+// leader that exited on SIGTERM left a member that ignores SIGTERM running
+// after the stack was down.
+func TestDownKillsAGroupWhoseLeaderExited(t *testing.T) {
+	e := newEnv(t, portless(), "backend")
+	prev := launcherGrace
+	launcherGrace = 300 * time.Millisecond
+	t.Cleanup(func() { launcherGrace = prev })
+
+	pidFile := filepath.Join(t.TempDir(), "stubborn")
+	cmd := exec.Command("sh", "-c", `sh -c 'trap "" TERM; echo $$ > `+pidFile+`; exec sleep 60' & exec sleep 60`)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	leader := cmd.Process.Pid
+	go func() { _ = cmd.Wait() }()
+	t.Cleanup(func() { _ = syscall.Kill(-leader, syscall.SIGKILL) })
+
+	var stubborn int
+	for deadline := time.Now().Add(5 * time.Second); stubborn == 0; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the SIGTERM-ignoring child never started")
+		}
+		b, _ := os.ReadFile(pidFile)
+		stubborn, _ = strconv.Atoi(strings.TrimSpace(string(b)))
+	}
+	writePID(t, e.cfg, "t1", "api", launcherOf(leader).String())
+
+	if _, err := Down(e.cfg, "t1"); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if _, err := procStart(stubborn); errors.Is(err, errNoProcess) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pid %d, which ignores SIGTERM, outlived Down", stubborn)
+		}
 	}
 }
