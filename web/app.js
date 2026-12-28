@@ -40,7 +40,7 @@ async function handle(res) {
   const txt = await res.text();
   let data = null;
   try { data = txt ? JSON.parse(txt) : null; } catch { data = { error: txt }; }
-  if (!res.ok) { const e = new Error((data && data.error) || res.statusText); e.data = data; throw e; }
+  if (!res.ok) { const e = new Error((data && data.error) || res.statusText); e.data = data; e.status = res.status; throw e; }
   return data;
 }
 
@@ -167,6 +167,7 @@ function ask({ title, body, ok = 'OK', danger = false, icon: ic }) {
     const done = v => {
       pop.classList.add('hidden');
       okb.onclick = cancel.onclick = null;
+      b.replaceChildren(); // a token may be typed in there
       if (before && before.focus) before.focus();
       resolve(v);
     };
@@ -3174,11 +3175,10 @@ async function loadOrch(adopt) {
   try { v = await api.get(talkBase('orch') + '/orchestrator'); }
   catch (e) { if (at === talkAt.orch) $('#orch-error').textContent = e.message; return; }
   if (at !== talkAt.orch) return; // another bucket was chosen meanwhile
-  if (v.at !== at) v.at = at;
   orch.view = v;
   renderOrchBar(v);
   renderOrchStatus(v);
-  renderOrchLog(v);
+  renderOrchLog(v, at);
 }
 
 function orchAsleep(at) {
@@ -3214,12 +3214,14 @@ function segmented(host, items, selected, onPick) {
 }
 
 async function setOrchMode(change) {
+  const at = talkAt.orch;
   try {
-    const v = await api.put(talkBase('orch') + '/orchestrator/mode', change);
+    const v = await api.put(nodeBase(at) + '/orchestrator/mode', change);
+    if (at !== talkAt.orch) return;
     $('#orch-error').textContent = '';
     renderOrchBar(v);
     renderOrchStatus(v);
-    renderOrchLog(v);
+    renderOrchLog(v, at);
   } catch (e) { $('#orch-error').textContent = e.message; }
 }
 
@@ -3237,7 +3239,9 @@ function renderOrchStatus(v) {
   $('#orch-error').textContent = v.error || '';
 }
 
-function renderOrchLog(v) {
+// at is the bucket whose orchestrator said it. A widget in it may reach that
+// bucket and nothing else, so it is never left to a default.
+function renderOrchLog(v, at) {
   const host = $('#orch-log');
   const msgs = v.messages || [];
   const newest = msgs.length ? msgs[msgs.length - 1].id : 0;
@@ -3259,7 +3263,7 @@ function renderOrchLog(v) {
       'Then switch to Orchestrate to have it keep them moving.'));
     host.appendChild(empty);
   }
-  for (const m of msgs) host.appendChild(orchMessage(m, { at: v.at }));
+  for (const m of msgs) host.appendChild(orchMessage(m, { at }));
   if (v.thinking) host.appendChild(el('div', 'orch-msg think', 'thinking…'));
   if (atBottom || !host.scrollTop) host.scrollTop = host.scrollHeight;
 }
@@ -3424,7 +3428,7 @@ function orchMessage(m, opts = {}) {
     row.appendChild(imgs);
   }
   // An inline widget (ui_inline) runs sandboxed like a panel (panels.js).
-  if (m.html) mountPanel(row, 'inline-' + m.id, m.html, 'inline-frame', isBucket(opts.at) ? opts.at : '');
+  if (m.html) mountPanel(row, 'inline-' + m.id, m.html, 'inline-frame', opts.at);
   return row;
 }
 
@@ -3432,16 +3436,20 @@ async function sendOrch() {
   const box = $('#orch-input'), text = box.value.trim();
   if (!text && !orchImages.length) return;
   const btn = $('#orch-send');
+  if (btn.disabled) return; // Enter, while the last one is on its way
   btn.disabled = true;
+  // Whoever it is written to gets it, even if another bucket is chosen while
+  // this one wakes up.
+  const at = talkAt.orch;
   try {
-    await wake(talkAt.orch);
-    await api.post(talkBase('orch') + '/orchestrator/say', { text, images: orchImages.map(i => i.url) });
+    await wake(at);
+    await api.post(nodeBase(at) + '/orchestrator/say', { text, images: orchImages.map(i => i.url) });
     box.value = '';
     orchImages = [];
     renderOrchImages();
     growCompose();
     $('#orch-error').textContent = '';
-    await loadOrch(false);
+    if (at === talkAt.orch && viewing('orch')) await loadOrch(false);
   } catch (e) { $('#orch-error').textContent = e.message; }
   btn.disabled = false;
   box.focus();
@@ -3522,9 +3530,10 @@ $('#orch-input').addEventListener('keydown', e => {
 });
 
 $('#orch-reset').addEventListener('click', async () => {
+  const at = talkAt.orch;
   if (!await ask({ title: 'Clear the conversation?', body: 'The orchestrator forgets the conversation and starts a new one. What it is supervising stays.',
                    ok: 'Clear chat', danger: true })) return;
-  try { await api.post(talkBase('orch') + '/orchestrator/reset'); orch.lastSeen = -1; await loadOrch(true); }
+  try { await api.post(nodeBase(at) + '/orchestrator/reset'); orch.lastSeen = -1; await loadOrch(true); }
   catch (e) { $('#orch-error').textContent = e.message; }
 });
 
@@ -3625,10 +3634,10 @@ async function loadThread() {
   const at = talkAt.inbox;
   try { v = await api.get(talkBase('inbox') + '/inbox/' + encodeURIComponent(id)); }
   catch (e) { $('#inbox-error').textContent = e.message; return; }
-  if (id === inbox.selected && at === talkAt.inbox) renderThread(v);
+  if (id === inbox.selected && at === talkAt.inbox) renderThread(v, at);
 }
 
-function renderThread(v) {
+function renderThread(v, at) {
   const head = $('#inbox-head');
   head.innerHTML = '';
   head.appendChild(el('span', 'badge' + (v.status === 'active' ? ' up' : ''), INBOX_STATUS[v.status] || v.status));
@@ -3638,7 +3647,7 @@ function renderThread(v) {
     const b = el('button', 'chip' + (done ? '' : ' node remote'), slug + (done ? ' · closed' : ''));
     b.type = 'button';
     b.title = done ? 'This task has been closed' : 'Open this task';
-    if (!done) b.addEventListener('click', () => openTask(slug, talkAt.inbox));
+    if (!done) b.addEventListener('click', () => openTask(slug, at));
     head.appendChild(b);
   }
   if (v.position) head.appendChild(el('span', 'orch-meta think',
@@ -3660,7 +3669,7 @@ function renderThread(v) {
       // cleared chat takes it along; the message itself is kept on the thread.
       log.appendChild(orchMessage({ role: 'user', text: v.text, time: v.created }, { threads: false }));
     }
-    for (const m of msgs) log.appendChild(orchMessage(m, { threads: false, input: '#inbox-input', at: talkAt.inbox }));
+    for (const m of msgs) log.appendChild(orchMessage(m, { threads: false, input: '#inbox-input', at }));
     if (v.status === 'routing') log.appendChild(el('div', 'orch-msg think', 'reading…'));
     if (atBottom || !log.scrollTop) log.scrollTop = log.scrollHeight;
   }
@@ -3709,13 +3718,17 @@ async function sendInbox() {
   const box = $('#inbox-input'), text = box.value.trim();
   if (!text) return;
   const btn = $('#inbox-send');
+  if (btn.disabled) return;
   btn.disabled = true;
+  const at = talkAt.inbox, thread = inbox.selected, follow = $('#inbox-follow').checked;
   try {
-    const v = inbox.selected
-      ? await api.post(`${talkBase('inbox')}/inbox/${inbox.selected}/reply`, { text, follow: $('#inbox-follow').checked })
-      : await api.post(talkBase('inbox') + '/inbox', { text, source: 'ui', follow: $('#inbox-follow').checked });
+    await wake(at);
+    const v = thread
+      ? await api.post(`${nodeBase(at)}/inbox/${thread}/reply`, { text, follow })
+      : await api.post(nodeBase(at) + '/inbox', { text, source: 'ui', follow });
     box.value = '';
     growBox(box);
+    if (at !== talkAt.inbox || !viewing('inbox')) { btn.disabled = false; return; }
     inbox.selected = v.id;
     inbox.listKey = inbox.logKey = '';
     $('#inbox-error').textContent = '';
@@ -3737,10 +3750,10 @@ $('#inbox-input').addEventListener('keydown', e => {
 });
 $('#inbox-new').addEventListener('click', () => selectThread(0));
 $('#inbox-close').addEventListener('click', async () => {
-  const id = inbox.selected;
+  const id = inbox.selected, at = talkAt.inbox;
   if (!id) return;
   try {
-    await api.post(`${talkBase('inbox')}/inbox/${id}/close`);
+    await api.post(`${nodeBase(at)}/inbox/${id}/close`);
     inbox.listKey = inbox.logKey = '';
     await loadInbox();
     toast(`Stopped following #${id}. Its tasks are left as they are.`, 'ok');

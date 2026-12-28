@@ -42,20 +42,20 @@ func openVault(stateDir string) *vault.Vault {
 
 // tokenCommand is the command that prints a login's token, which a sandbox's
 // proxy runs whenever it needs it: `fride bucket token --home <dir> <bucket>
-// <login>`. So the token itself is in no file and not in the sandboxes' own
+// <login> <machine>`. So the token itself is in no file and not in the sandboxes' own
 // store, and one that was renewed needs no telling.
-func tokenCommand(exe, stateDir string) func(bucketID, login string) string {
-	return func(bucketID, login string) string {
+func tokenCommand(exe, stateDir string) func(bucketID, login, machine string) string {
+	return func(bucketID, login, machine string) string {
 		pre := ""
 		if f := os.Getenv(vault.KeyFileEnv); f != "" {
 			pre = "/usr/bin/env " + vault.KeyFileEnv + "=" + shellQuote(f) + " "
 		}
-		return pre + shellQuote(exe) + " bucket token --home " + shellQuote(stateDir) + " " + bucketID + " " + login
+		return pre + shellQuote(exe) + " bucket token --home " + shellQuote(stateDir) + " " + bucketID + " " + login + " " + machine
 	}
 }
 
 func cmdBucket(cfg *config.Config, args []string) {
-	usage := errors.New("usage: fride bucket list | new | start <bucket> | stop <bucket> | sign-in <bucket> [<login>] | delete <bucket> | restore <deleted>")
+	usage := errors.New("usage: fride bucket list | new | start <bucket> | stop <bucket> | sign-in <bucket> [<login> | --add] | delete <bucket> | restore <deleted>")
 	if len(args) == 0 {
 		args = []string{"list"}
 	}
@@ -76,11 +76,12 @@ func cmdBucket(cfg *config.Config, args []string) {
 		check(serverCall("POST", "/api/buckets/"+url.PathEscape(id)+"/"+args[0], nil, &b, 10*time.Minute))
 		fmt.Printf("%s is %s\n", b.Label, b.State)
 	case "sign-in":
-		rest, login := args[1:], ""
-		if len(rest) == 2 {
+		add, rest := flagBool(args[1:], "--add")
+		login := ""
+		if len(rest) == 2 && !add {
 			rest, login = rest[:1], rest[1]
 		}
-		bucketSignIn(one(rest), login)
+		bucketSignIn(one(rest), login, add)
 	case "delete", "rm":
 		confirm, rest := flagValue(args[1:], "--confirm")
 		bucketRm(one(rest), confirm)
@@ -90,9 +91,10 @@ func cmdBucket(cfg *config.Config, args []string) {
 		fmt.Printf("%s is back, asleep. Its logins are not kept: fride bucket sign-in %s\n", b.Label, b.ID)
 	case "token": // internal: tokenCommand
 		home, rest := flagValue(args[1:], "--home")
-		if home == "" || len(rest) != 2 || !bucket.ValidID(rest[0]) || !settings.ValidGitID(rest[1]) {
+		if home == "" || len(rest) != 3 || !bucket.ValidID(rest[0]) || !settings.ValidGitID(rest[1]) {
 			check(usage)
 		}
+		check(bucket.HasMachine(home, rest[0], rest[2]))
 		l, err := signin.Read(openVault(home), rest[0], rest[1])
 		check(err)
 		fmt.Print(l.Token)

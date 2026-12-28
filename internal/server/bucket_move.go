@@ -133,15 +133,10 @@ func (s *Server) readyBucket(id string, t *store.Task, add bool) error {
 	if len(look.Problems) > 0 {
 		return fmt.Errorf("the bucket %s cannot take it: %s", look.Bucket, strings.Join(look.Problems, "; "))
 	}
-	var missing []string
-	b, err := s.buckets.m.Get(id)
-	if err != nil {
-		return err
-	}
+	var missing, urls []string
 	for _, r := range look.Repos {
 		if !r.There {
-			missing = append(missing, r.Name)
-			b.Repos = append(slices.Clone(b.Repos), r.URL)
+			missing, urls = append(missing, r.Name), append(urls, r.URL)
 		}
 	}
 	if len(missing) > 0 && !add {
@@ -155,6 +150,18 @@ func (s *Server) readyBucket(id string, t *store.Task, add bool) error {
 	}
 	s.buckets.use(id)
 	if len(missing) > 0 {
+		// Read only now: waking it can take minutes, in which its settings may
+		// have changed.
+		b, err := s.buckets.m.Get(id)
+		if err != nil {
+			return err
+		}
+		b.Repos = slices.Clone(b.Repos)
+		for _, u := range urls {
+			if !slices.ContainsFunc(b.Repos, func(have string) bool { return sameRepo(have, u) }) {
+				b.Repos = append(b.Repos, u)
+			}
+		}
 		if _, err := s.saveBucket(b); err != nil {
 			return err
 		}

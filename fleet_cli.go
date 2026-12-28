@@ -106,7 +106,7 @@ func cmdTaskMove(cfg *config.Config, st *store.Store, args []string) {
 	t := resolveTask(cfg, st, args[:1])
 	to := args[1]
 	if strings.HasPrefix(to, "@") {
-		fmt.Println("ignored files (.env, build output) and secrets stay behind; a copy stays in the trash for 30 days")
+		fmt.Println("ignored files (.env, build output) and secrets do not go along and are removed here; a copy of the rest stays in the trash for 30 days")
 		if !talk {
 			fmt.Println("the agent's conversation stays in the copy; --conversation takes it along")
 		}

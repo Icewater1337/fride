@@ -120,7 +120,9 @@ func fleetGuard(next http.Handler) http.Handler {
 func (s *Server) fleetRoutes() http.Handler {
 	mux := http.NewServeMux()
 	s.fleetTo(mux)
-	return mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), overFleet{}, true)))
+	})
 }
 
 // fleetTo adds what a computer of the fleet and a bucket's engine answer alike.
@@ -392,7 +394,7 @@ func (s *Server) handleMirror(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, fmt.Errorf("the stack of %s runs here already", req.Task))
 			return
 		}
-		if err := panelReach(r, req.Node); err != nil {
+		if err := mayReach(r, req.Node); err != nil {
 			writeErr(w, http.StatusForbidden, err)
 			return
 		}
@@ -565,6 +567,7 @@ func (s *Server) moveTask(t *store.Task, to string, opt moveOptions) (map[string
 	talks := m.Transcripts
 	if into != "" && !opt.Conversation {
 		m.Transcripts, m.Resume = nil, ""
+		m.NoEdits = true // every line an agent wrote, those in ignored files too
 	}
 	have := map[string]bool{}
 	if bases := m.Bases(); len(bases) > 0 {
@@ -603,12 +606,27 @@ func (s *Server) moveTask(t *store.Task, to string, opt moveOptions) (map[string
 	var copied *trash.Entry
 	var want map[string]move.State
 	if into != "" {
-		if want, err = m.States(s.cfg); err == nil && !opt.NoTrash {
-			copied, err = trash.Save(s.cfg, t)
+		if want, err = m.States(s.cfg); err != nil {
+			_ = p.abortImport(t.Slug, nil)
+			return nil, err
+		}
+		if !opt.NoTrash {
+			if copied, err = trash.Save(s.cfg, t); err != nil {
+				_ = p.abortImport(t.Slug, nil)
+				return nil, noCopyError{err}
+			}
+		}
+		// An editor that is still open may have saved while it was sent.
+		now, err := move.Look(s.cfg, t)
+		if err == nil && !maps.Equal(now, want) {
+			err = errors.New("something changed its files while they were sent; close what still writes there, and try again")
 		}
 		if err != nil {
 			_ = p.abortImport(t.Slug, nil)
-			return nil, noCopyError{err}
+			if copied != nil {
+				_ = trash.Discard(s.cfg, copied)
+			}
+			return nil, fmt.Errorf("the task stays here: %w", err)
 		}
 	}
 	// From here on a failure must put the task back the way it was.

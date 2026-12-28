@@ -159,9 +159,11 @@ use a fine-grained access token on GitHub, or a project token on GitLab.
 For an access token tick `repo` and `workflow` at GitHub, or `api` and
 `write_repository` at GitLab.
 
-FrIDE renews direct GitLab logins itself, also while agents work. It asks each
-server once an hour whether a login still holds. One that is refused, or ends
-within 14 days, is marked on the bucket, with *Sign in again* beside it.
+While a bucket is awake, FrIDE renews its direct GitLab logins itself, also
+while agents work, and asks each server once an hour whether a login still
+holds. One that is refused, or ends within 14 days, is marked on the bucket,
+with *Sign in again* beside it. A sleeping bucket's logins are looked at when
+it starts.
 
 GitHub keeps ten direct logins of one tool per account and drops the oldest for
 an eleventh. FrIDE says so from the eighth on. Access tokens do not count.

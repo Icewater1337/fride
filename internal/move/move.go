@@ -85,6 +85,8 @@ type Manifest struct {
 	// the snapshot under that id, and a branch that is busy here is then
 	// continued on a branch of the new id's own.
 	Source string `json:"source,omitempty"`
+	// NoEdits leaves the captured edits out of the archive (review.Capture).
+	NoEdits bool `json:"-"`
 
 	// aside is, per repository, where Detach set its worktree aside. It
 	// lives only in the source's memory, between Detach and Restore or Forget.
@@ -330,7 +332,7 @@ func WriteArchive(w io.Writer, cfg *config.Config, m *Manifest, have map[string]
 	rdir := review.Dir(cfg, m.Task.Slug)
 	if entries, err := os.ReadDir(rdir); err == nil {
 		for _, e := range entries {
-			if !e.IsDir() && !strings.HasSuffix(e.Name(), ".tmp") {
+			if !e.IsDir() && !strings.HasSuffix(e.Name(), ".tmp") && !(m.NoEdits && e.Name() == "edits.jsonl") {
 				if err := addFile(tw, "review/"+e.Name(), filepath.Join(rdir, e.Name())); err != nil {
 					return err
 				}

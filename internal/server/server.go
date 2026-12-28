@@ -966,7 +966,7 @@ func (s *Server) handleTask(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, err)
 			return
 		}
-		if err := panelReach(r, req.To); err != nil {
+		if err := mayReach(r, req.To); err != nil {
 			writeErr(w, http.StatusForbidden, err)
 			return
 		}

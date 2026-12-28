@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Icewater1337/fride/internal/atomicfile"
@@ -156,19 +157,40 @@ func (m *Manager) Purge(name string) error {
 	if err != nil {
 		return err
 	}
+	// Its id is in the entry's name. Whoever takes it back at the same time
+	// comes before or after this.
+	s := m.slot(name[:strings.LastIndex(name, "-")])
+	s.op.Lock()
+	defer s.op.Unlock()
 	var d Deleted
 	b, err := os.ReadFile(f.deleted())
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("no deleted bucket %q", name)
+	}
 	if err == nil {
 		err = json.Unmarshal(b, &d)
 	}
-	if err != nil || !ValidID(d.Bucket.ID) {
+	if err == nil && !ValidID(d.Bucket.ID) {
+		err = errors.New("it does not say which one it was")
+	}
+	if err != nil {
 		return fmt.Errorf("the deleted bucket %q cannot be read: %w", name, err)
 	}
 	st, err := f.loadState()
 	if err != nil {
 		return err
 	}
-	if p := m.places[d.Bucket.RunsIn]; p != nil {
+	in := d.Bucket.RunsIn
+	if in == "" && st.Sandbox != "" {
+		in = Sbx // its settings could not be read when it was deleted
+	}
+	other := false
+	if st.Sandbox != "" {
+		if other, err = namedElsewhere(f, st.Sandbox); err != nil {
+			return fmt.Errorf("whether another bucket has the virtual machine %s is not clear, so it stays: %w", st.Sandbox, err)
+		}
+	}
+	if p := m.places[in]; p != nil && !other {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		// Its machine is named after the folder it had.

@@ -292,9 +292,19 @@ func (m *Manager) remove(id string, clear bool, drop func(Files) error) error {
 	if err != nil {
 		return err // it may name a machine that would be left behind
 	}
-	if p := m.places[b.RunsIn]; p != nil && clear {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	p := m.places[b.RunsIn]
+	if h, ok := p.(interface {
+		Halt(context.Context, Launch) error
+	}); ok && !clear {
+		// Not worth stopping for: without an engine it sleeps soon anyway,
+		// and its logins are gone.
+		if err := h.Halt(ctx, Launch{Bucket: b, Files: m.Files(id), State: &st}); err != nil {
+			log.Printf("bucket %s: stopping its virtual machine: %v", id, err)
+		}
+	}
+	if p != nil && clear {
 		if err := p.Remove(ctx, Launch{Bucket: b, Files: m.Files(id), State: &st}); err != nil {
 			return err
 		}

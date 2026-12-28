@@ -43,6 +43,8 @@ type bucketsState struct {
 
 	keep  *signin.Keeper
 	flows map[string]*flow // sign-ins that no bucket has taken yet (logins.go)
+	// ending are the logins that are being ended at their servers.
+	ending sync.WaitGroup
 }
 
 // engineView is what the front knows of a bucket's engine besides its
@@ -107,6 +109,13 @@ func (s *Server) StopBuckets() {
 	s.buckets.mirrors.Close("", "")
 	s.buckets.saveBoards(true)
 	s.buckets.m.Close()
+	// Logins that end now, for as long as somebody waits for this to stop.
+	ended := make(chan struct{})
+	go func() { s.buckets.ending.Wait(); close(ended) }()
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+	}
 }
 
 func (b *bucketsState) remote(e *bucket.Engine) remote {
@@ -722,17 +731,24 @@ func (s *Server) createBucket(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	logins := map[string]signin.Login{}
+	var back []func()
+	defer func() {
+		for _, b := range back {
+			b()
+		}
+	}()
 	for i := range b.Git.Identities {
 		id := &b.Git.Identities[i]
 		from := req.Signins[id.ID]
 		if from == "" {
 			continue
 		}
-		l, err := s.takeLogin(from, id)
+		l, undo, err := s.takeLogin(from, id)
 		if err != nil {
 			writeErr(w, 400, err)
 			return
 		}
+		back = append(back, undo)
 		logins[id.ID] = l
 	}
 	if err := b.Validate(); err != nil {
@@ -773,9 +789,7 @@ func (s *Server) createBucket(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	for _, from := range req.Signins {
-		s.dropFlow(from)
-	}
+	back = nil
 	v, _ := s.findBucket(b.ID)
 	writeJSON(w, 201, v)
 }
@@ -787,25 +801,24 @@ func (s *Server) deleteBucket(w http.ResponseWriter, r *http.Request, v bucketVi
 		writeErr(w, 400, fmt.Errorf("type the bucket's name, %s, to delete it", v.Label))
 		return
 	}
-	logins := map[bucket.Identity]signin.Login{}
-	for _, id := range v.Git.Identities {
-		if l, err := s.buckets.keep.Login(v.ID, id.ID); err == nil {
-			logins[id] = l
-		}
-	}
 	s.boardOf(v.ID) // what it holds now, for the trash to say
 	if n, ok := s.findBucket(v.ID); ok {
 		v = n
 	}
+	var ids []string
+	for _, id := range v.Git.Identities {
+		ids = append(ids, id.ID)
+	}
+	logins := s.buckets.keep.Take(v.ID, ids)
 	d, err := s.buckets.m.Delete(v.ID, v.Tasks)
+	s.buckets.keep.Forget(v.ID)
 	if err != nil {
 		writeErr(w, 500, err)
 		return
 	}
 	s.buckets.forget(v.ID)
-	s.buckets.keep.Forget(v.ID)
-	for id, l := range logins {
-		s.endLogin(serverOf(id), l)
+	for _, id := range v.Git.Identities {
+		s.endLogin(serverOf(id), logins[id.ID])
 	}
 	writeJSON(w, 200, d)
 }
@@ -904,5 +917,16 @@ func patched(b bucket.Bucket, patch io.Reader) (bucket.Bucket, error) {
 		return b, err
 	}
 	out.ID, out.RunsIn, out.Created = b.ID, b.RunsIn, b.Created
+	// Each login has a commit identity of its own, which counts before the
+	// bucket's. Those that were the bucket's go on being it, or a corrected
+	// address would never reach a commit.
+	if out.Commit != b.Commit {
+		out.Git.Identities = slices.Clone(out.Git.Identities)
+		for i := range out.Git.Identities {
+			if id := &out.Git.Identities[i]; id.Name == b.Commit.Name && id.Email == b.Commit.Email {
+				id.Name, id.Email = out.Commit.Name, out.Commit.Email
+			}
+		}
+	}
 	return out, nil
 }

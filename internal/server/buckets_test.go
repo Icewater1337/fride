@@ -102,6 +102,29 @@ func TestPatchedReplacesWholeFields(t *testing.T) {
 	}
 }
 
+// Who commits is corrected in one place, and the logins that had the same
+// identity follow; one with its own keeps it.
+func TestACorrectedCommitIdentityReachesTheLogins(t *testing.T) {
+	login := func(id, email string) bucket.Identity {
+		return bucket.Identity{GitIdentity: settings.GitIdentity{ID: id, Kind: "generic", Host: id + ".example.com", Name: "Jane", Email: email}}
+	}
+	b := bucket.Bucket{ID: "work", RunsIn: bucket.Here, Commit: bucket.Person{Name: "Jane", Email: "wrong@example.com"},
+		Git: bucket.Git{Identities: []bucket.Identity{login("a", "wrong@example.com"), login("b", "other@example.com")}}}
+	got, err := patched(b, strings.NewReader(`{"commit":{"name":"Jane D","email":"right@example.com"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := got.Git.Identities[0]; a.Name != "Jane D" || a.Email != "right@example.com" {
+		t.Errorf("the login still commits as %s <%s>", a.Name, a.Email)
+	}
+	if o := got.Git.Identities[1]; o.Name != "Jane" || o.Email != "other@example.com" {
+		t.Errorf("a login of its own changed: %+v", o)
+	}
+	if b.Git.Identities[0].Email != "wrong@example.com" {
+		t.Error("the settings before were changed too")
+	}
+}
+
 // front is a server with the buckets named, which run in place.
 func front(t *testing.T, place bucket.Place, names ...string) *Server {
 	t.Helper()

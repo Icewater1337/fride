@@ -272,7 +272,7 @@ func (p *SbxPlace) takeLogins(ctx context.Context, sandbox string, b Bucket, tok
 			for _, h := range loginHosts(id.Host) {
 				args = append(args, "--host", h)
 			}
-			if _, err := p.run(ctx, nil, append(args, "--placeholder", stand[id.ID], "--command", p.Token(b.ID, id.ID))...); err != nil {
+			if _, err := p.run(ctx, nil, append(args, "--placeholder", stand[id.ID], "--command", p.Token(b.ID, id.ID, sandbox))...); err != nil {
 				return fmt.Errorf("the login %s: %w", id.ID, err)
 			}
 		}

@@ -69,13 +69,21 @@ func panelMay(r *http.Request) error {
 
 var errOtherBucket = errors.New("a panel reaches only the bucket it was made in")
 
-// panelReach is panelMay for an address that a request names in its body.
-func panelReach(r *http.Request, to string) error {
-	if _, id := panelOf(r); id != "" && strings.Contains(to, "@") {
+// mayReach is panelMay for an address that a request names in its body. Your
+// other computers do not reach the buckets of this one either.
+func mayReach(r *http.Request, to string) error {
+	switch _, id := panelOf(r); {
+	case !strings.Contains(to, "@"):
+	case id != "":
 		return errOtherBucket
+	case r.Context().Value(overFleet{}) != nil:
+		return errors.New("only at the computer itself can a task move into one of its buckets")
 	}
 	return nil
 }
+
+// overFleet marks a request that came from another computer of the fleet.
+type overFleet struct{}
 
 // fromPanel reports whether a call is a panel's of this FrIDE itself, whose
 // answers leave out the other buckets.

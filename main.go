@@ -201,7 +201,8 @@ the stack. How the stack runs is described in config.json (see SETUP.md).
   bucket new [<name>] [--help]          make one; it asks for the git login, who commits
                                         there and the repositories
   bucket start|stop <bucket>            wake it, or put it to sleep
-  bucket sign-in <bucket> [<login>]     sign in at its git server again, or at another one
+  bucket sign-in <bucket> [<login>]     sign in at its git server again;
+                                        --add signs in at another one
   bucket delete <bucket>                asks for its name; a copy stays 30 days
   bucket restore <deleted>              bring a deleted one back (bucket list names it)
                                         (all of them talk to a running fride serve)
@@ -223,6 +224,10 @@ func main() {
 	// `serve --help` starting a server is not what anyone meant.
 	for _, a := range os.Args[2:] {
 		if a == "-h" || a == "--help" {
+			if len(os.Args) > 2 && os.Args[1] == "bucket" && os.Args[2] == "new" {
+				fmt.Println(bucketNewUsage)
+				return
+			}
 			fmt.Print(helpText)
 			return
 		}
@@ -733,21 +738,23 @@ func cmdTask(cfg *config.Config, st *store.Store, args []string) {
 	}
 	switch args[0] {
 	case "new":
-		if len(args) < 2 {
-			check(fmt.Errorf("usage: fride task new <name> [<repo>[:<baseref>]...] [--profile <name>] [--agent claude|antigravity|codex] [--branch <name>] [--git-identity <id|none>] [--bucket <bucket>]"))
-		}
-		name := args[1]
-		rest := args[2:]
-		profile, rest := flagValue(rest, "--profile")
+		const usage = ("usage: fride task new <name> [<repo>[:<baseref>]...] [--profile <name>] [--agent claude|antigravity|codex] [--branch <name>] [--git-identity <id|none>] [--bucket <bucket>]")
+		profile, rest := flagValue(args[1:], "--profile")
 		identity, rest := flagValue(rest, "--git-identity")
 		chosen, rest := flagValue(rest, "--agent")
 		branch, rest := flagValue(rest, "--branch")
-		if in, more := flagValue(rest, "--bucket"); in != "" && in != bucket.Default {
+		in, more := flagValue(rest, "--bucket")
+		if in == "" && len(more) != len(rest) {
+			check(errors.New("--bucket needs the name of a bucket")) // an empty variable must not mean "no wall"
+		}
+		if len(more) == 0 || strings.HasPrefix(more[0], "-") {
+			check(errors.New(usage))
+		}
+		name, rest := more[0], more[1:]
+		if in != "" && in != bucket.Default {
 			taskInBucket(in, map[string]any{"name": name, "profile": profile, "gitIdentity": identity,
-				"agent": chosen, "branch": branch}, more)
+				"agent": chosen, "branch": branch}, rest)
 			return
-		} else {
-			rest = more
 		}
 		if chosen == "" {
 			// The one the last task used, so the CLI and the New task dialog

@@ -159,6 +159,18 @@ func (s *Server) flow(id string) *flow {
 	return s.buckets.flows[id]
 }
 
+// endFlow is for a sign-in nobody wants (any more). One that was confirmed is
+// a login at the server by now, and is ended there. An access token is yours
+// and stays.
+func (s *Server) endFlow(id string) {
+	if f := s.flow(id); f != nil {
+		if l, done := f.Login(); done && l.OAuth {
+			s.endLogin(f.Server, l)
+		}
+	}
+	s.dropFlow(id)
+}
+
 // dropFlow forgets a sign-in, and ends it if it is under way.
 func (s *Server) dropFlow(id string) {
 	s.buckets.mu.Lock()
@@ -181,7 +193,7 @@ func (s *Server) dropOldFlows(all bool) {
 	}
 	s.buckets.mu.Unlock()
 	for _, id := range old {
-		s.dropFlow(id)
+		s.endFlow(id)
 	}
 }
 
@@ -242,7 +254,7 @@ func (s *Server) handleSignIn(w http.ResponseWriter, r *http.Request) {
 	case action == "" && r.Method == http.MethodGet:
 		writeJSON(w, 200, s.signinView(id, f))
 	case action == "" && r.Method == http.MethodDelete:
-		s.dropFlow(id)
+		s.endFlow(id)
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	default:
 		l, done := f.Login()
@@ -284,8 +296,12 @@ func (s *Server) tryRepo(w http.ResponseWriter, r *http.Request, at signin.Serve
 		return
 	}
 	token := ""
-	// Only at its own server is the login shown.
+	// Only at its own server is the login shown, and never in the clear.
 	if h, _ := gitid.RemoteHost(address); at.Host != "" && settings.HostKey(h) == settings.HostKey(at.Host) {
+		if !strings.HasPrefix(address, "https://") && !settings.Loopback(h) {
+			writeErr(w, 400, fmt.Errorf("%s is not encrypted, so the login is not sent there. Use its https:// address", address))
+			return
+		}
 		token = l.Token
 	}
 	a, err := signin.Try(r.Context(), address, gitid.Username(at.Kind), token)
@@ -350,24 +366,34 @@ func (s *Server) startSignIn(w http.ResponseWriter, r *http.Request) {
 }
 
 // takeLogin is the login of a finished sign-in for the identity id, which
-// learns from it how it was made. The sign-in stays until dropFlow.
-func (s *Server) takeLogin(from string, id *bucket.Identity) (signin.Login, error) {
-	f := s.flow(from)
+// learns from it how it was made. The sign-in is this caller's then: two
+// buckets with one login would end each other's at the first renewal. back
+// returns it when nothing came of it.
+func (s *Server) takeLogin(from string, id *bucket.Identity) (l signin.Login, back func(), err error) {
+	s.buckets.mu.Lock()
+	defer s.buckets.mu.Unlock()
+	f := s.buckets.flows[from]
 	if f == nil {
-		return signin.Login{}, errors.New("this sign-in is over; start again")
+		return l, nil, errors.New("this sign-in is over; start again")
 	}
 	l, done := f.Login()
 	if !done {
-		return l, errors.New("the sign-in is not done")
+		return l, nil, errors.New("the sign-in is not done")
 	}
 	if f.Server.Kind != id.Kind || f.Server.Host != settings.HostKey(id.Host) {
-		return l, fmt.Errorf("the sign-in was at %s, not at %s", f.Server.Host, id.Host)
+		return l, nil, fmt.Errorf("the sign-in was at %s, not at %s", f.Server.Host, id.Host)
+	}
+	delete(s.buckets.flows, from)
+	back = func() {
+		s.buckets.mu.Lock()
+		defer s.buckets.mu.Unlock()
+		s.buckets.flows[from] = f
 	}
 	id.SignIn, id.ClientID = bucket.SignInToken, ""
 	if l.OAuth {
 		id.SignIn, id.ClientID = bucket.SignInBrowser, l.ClientID
 	}
-	return l, nil
+	return l, back, nil
 }
 
 // ---------------------------------------------------------------- a bucket's logins
@@ -433,13 +459,13 @@ func (s *Server) endLogin(at signin.Server, l signin.Login) {
 	if l.Token == "" {
 		return
 	}
-	go func() {
+	s.buckets.ending.Go(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if err := at.Revoke(ctx, l); err != nil {
 			log.Printf("ending a login at %s: %v", at.Host, err)
 		}
-	}()
+	})
 }
 
 func (s *Server) putLogin(w http.ResponseWriter, r *http.Request, b bucket.Bucket, name string, at int) {
@@ -464,11 +490,17 @@ func (s *Server) putLogin(w http.ResponseWriter, r *http.Request, b bucket.Bucke
 		id = *req.Identity
 	}
 	id.ID = name
-	l, err := s.takeLogin(req.Signin, &id)
+	l, back, err := s.takeLogin(req.Signin, &id)
 	if err != nil {
 		writeErr(w, 400, err)
 		return
 	}
+	taken := false
+	defer func() {
+		if !taken {
+			back()
+		}
+	}()
 	old, _ := s.buckets.keep.Login(b.ID, name)
 	b.Git.Identities = slices.Clone(b.Git.Identities)
 	if at >= 0 {
@@ -490,7 +522,7 @@ func (s *Server) putLogin(w http.ResponseWriter, r *http.Request, b bucket.Bucke
 		writeErr(w, saveCode(saved), err)
 		return
 	}
-	s.dropFlow(req.Signin)
+	taken = true
 	if old.Token != l.Token {
 		s.endLogin(serverOf(id), old)
 	}

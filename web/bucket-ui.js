@@ -104,13 +104,18 @@ async function showBucket(id) {
 /* Each bucket has an orchestrator and an inbox of its own, and no turn of one
    sees two of them. So these views are always at one bucket. */
 const talkAt = { orch: '', inbox: '' };
+if (buckets.show) talkAt.orch = talkAt.inbox = bucketAt(buckets.show);
 
 function talkBase(which) { return nodeBase(talkAt[which]); }
+function viewing(id) { return $('#' + id).classList.contains('active'); }
 
 function renderTalkPick(which, reload) {
   const host = $(`#${which}-bucket`);
   const there = buckets.list.some(b => bucketAt(b.id) === talkAt[which]);
-  if (!there) talkAt[which] = '';
+  if (!there) {
+    if (!buckets.list.length && talkAt[which]) return; // not known yet
+    talkAt[which] = '';
+  }
   const key = JSON.stringify([talkAt[which], buckets.list.map(b => [b.id, b.label, b.color, b.state])]);
   if (host.dataset.key === key) return;
   host.dataset.key = key;
@@ -122,7 +127,7 @@ function renderTalkPick(which, reload) {
     talkAt[which] = node;
     renderTalkPick(which, reload);
     try { await wake(node); } catch (e) { toast(e.message); }
-    reload();
+    if (talkAt[which] === node && viewing(which)) reload();
   });
 }
 
@@ -446,7 +451,8 @@ async function signInAgain(b, id) {
   const body = elt('div', '', host);
   const ok = await ask({ title: `Sign in at ${id.host} for ${b.label}`, body, ok: 'Use this login', icon: 'key' });
   if (!ok || !form.done) { form.cancel(); if (ok) toast('Not signed in yet, so nothing changed.', 'info'); return; }
-  await api.put(bucketURL(b, '/logins/' + encodeURIComponent(id.id)), { signin: form.id });
+  try { await api.put(bucketURL(b, '/logins/' + encodeURIComponent(id.id)), { signin: form.id }); }
+  catch (e) { form.cancel(); throw e; }
   toast(`${b.label} uses the new login.`, 'ok');
   await loadBucketPage();
 }
@@ -456,6 +462,12 @@ async function signInAgain(b, id) {
 // editBucket is the dialog for a new bucket (b null) and for the settings of
 // one. A new one is checked first and made only then; Cancel leaves nothing.
 async function editBucket(b) {
+  if (editBucket.opening) return;
+  editBucket.opening = true;
+  try { await openBucketDialog(b); } finally { editBucket.opening = false; }
+}
+
+async function openBucketDialog(b) {
   const isNew = !b;
   b = b || { color: COLORS[buckets.list.length % (COLORS.length - 1)], commit: {}, repos: [], git: {} };
   closeMenu();
@@ -665,7 +677,8 @@ async function editBucket(b) {
     }
     go.disabled = false;
   };
-  $('#bucketpop-cancel').onclick = () => { if (form) form.cancel(); pop.classList.add('hidden'); };
+  // The body goes too: a token may be typed in there.
+  $('#bucketpop-cancel').onclick = () => { if (form) form.cancel(); pop.classList.add('hidden'); body.innerHTML = ''; };
   drawRepos();
   changed();
   loadReach();
@@ -735,7 +748,9 @@ async function addLogin(b) {
   const base = form.kind === 'generic' ? 'git' : form.kind;
   let id = base;
   for (let n = 2; taken.includes(id); n++) id = base + '-' + n;
-  await api.put(bucketURL(b, '/logins/' + id), { signin: form.id, identity: { id, kind: form.kind, host: form.host, name: name.value.trim(), email: email.value.trim() } });
+  try {
+    await api.put(bucketURL(b, '/logins/' + id), { signin: form.id, identity: { id, kind: form.kind, host: form.host, name: name.value.trim(), email: email.value.trim() } });
+  } catch (e) { form.cancel(); throw e; }
   toast(`Signed in at ${form.host}.`, 'ok');
   await loadBucketPage();
 }
@@ -783,7 +798,7 @@ async function moveToBucket(slug) {
   const startLine = elt('label', 'checkline', start, el('span', null, 'Start the agent there'));
   body.append(what, talkLine, startLine,
     el('p', 'hint', 'Commits, branches and uncommitted work move, and are compared there before anything here goes. ' +
-      'Ignored files such as .env, and secrets, stay behind. A copy stays in Recently deleted for 30 days.'));
+      'Ignored files such as .env, and secrets, do not go along, and are removed here with the workspace. A copy of the rest stays in Recently deleted for 30 days.'));
 
   async function look() {
     const gen = ++s.gen;
@@ -809,12 +824,19 @@ async function moveToBucket(slug) {
 
   go.onclick = async () => {
     go.disabled = true;
+    // As it was when the button was pressed, for all of them.
+    const to = s.to, conversation = talk.checked, startAgent = start.checked;
     const todo = tasks.filter(t => s.picked.has(t.slug));
+    const inputs = body.querySelectorAll('input');
+    inputs.forEach(i => { i.disabled = true; });
+    s.moving = true;
+    s.stop = false;
     const failed = [];
     let last = '';
     for (const [i, t] of todo.entries()) {
+      if (s.stop) { failed.push(`${t.name}: not moved`); continue; }
       status.textContent = `${todo.length > 1 ? `${i + 1} of ${todo.length}: ` : ''}moving ${t.name}. Its agent and stack stop here…`;
-      const req = { to: bucketAt(s.to.id), addRepos: true, conversation: talk.checked, startAgent: start.checked };
+      const req = { to: bucketAt(to.id), addRepos: true, conversation, startAgent };
       const send = more => api.post(`/api/tasks/${t.slug}/move`, { ...req, ...more });
       try {
         try { await send({}); }
@@ -827,20 +849,26 @@ async function moveToBucket(slug) {
         last = t.slug;
       } catch (e) { failed.push(`${t.name}: ${e.message}`); }
     }
+    s.moving = false;
+    inputs.forEach(i => { i.disabled = false; });
     await loadBoard();
     if (failed.length) {
       status.textContent = failed.join('\n');
       const moved = todo.length - failed.length;
-      if (moved) toast(`${moved} moved to ${s.to.label}.`, 'ok');
+      if (moved) toast(`${moved} moved to ${to.label}.`, 'ok');
       go.disabled = false;
       return;
     }
     $('#bmovepop').classList.add('hidden');
-    toast(todo.length > 1 ? `${todo.length} tasks moved to ${s.to.label}.` : `Moved to ${s.to.label}.`, 'ok');
-    if (slug) await openTask(last, bucketAt(s.to.id));
+    toast(todo.length > 1 ? `${todo.length} tasks moved to ${to.label}.` : `Moved to ${to.label}.`, 'ok');
+    if (slug) await openTask(last, bucketAt(to.id));
     else await openBuckets();
   };
-  $('#bmove-cancel').onclick = () => { s.gen++; $('#bmovepop').classList.add('hidden'); };
+  $('#bmove-cancel').onclick = () => {
+    if (s.moving) { s.stop = true; toast('The task that is moving now is finished first; the others stay.', 'info'); return; }
+    s.gen++;
+    $('#bmovepop').classList.add('hidden');
+  };
   openModal('bmovepop');
   await look();
 }

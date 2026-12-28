@@ -442,12 +442,19 @@ func bucketLs(w io.Writer) {
 	}
 }
 
-// bucketSignIn signs in again, or for the first time.
-func bucketSignIn(id, login string) {
+// bucketSignIn signs in again, or, with add or for the first time, anew.
+func bucketSignIn(id, login string, add bool) {
 	var b bucketInfo
 	check(serverCall("GET", "/api/buckets/"+url.PathEscape(id), nil, &b, time.Minute))
 	a := newAsker()
-	if login == "" && len(b.Git.Identities) == 1 {
+	if login == "" && !add && len(b.Git.Identities) > 0 {
+		if len(b.Git.Identities) > 1 {
+			var have []string
+			for _, i := range b.Git.Identities {
+				have = append(have, i.ID)
+			}
+			check(fmt.Errorf("which login of %s: %s? --add signs in at another server", b.ID, strings.Join(have, ", ")))
+		}
 		login = b.Git.Identities[0].ID
 	}
 	at := slices.IndexFunc(b.Git.Identities, func(i bucket.Identity) bool { return i.ID == login })

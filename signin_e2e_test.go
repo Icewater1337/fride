@@ -412,6 +412,11 @@ func TestBucketCommands(t *testing.T) {
 	if left, _ := filepath.Glob(filepath.Join(l.home, "buckets", "[a-z]*")); len(left) != 0 {
 		t.Errorf("left behind: %v", left)
 	}
+	for end := time.Now().Add(5 * time.Second); l.forge.Count().Revoked == 0; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the login that was confirmed and then not wanted still holds at the server")
+		}
+	}
 	// The email is never this computer's, and never missing.
 	if out, err := l.fride("", "bucket", "new", "x", "--no-wall", "--login", "none", "--commit-name", "Jane", "--yes"); err == nil || strings.Contains(out, "computer@example.com") {
 		t.Errorf("without an email: %v\n%s", err, out)
@@ -422,7 +427,12 @@ func TestBucketCommands(t *testing.T) {
 	close(stop)
 	l.f.awake("work")
 	have(must("", "bucket"), "work", "awake", "not isolated", "default")
-	have(must("", "task", "new", "In a bucket", "--bucket", "work", "--agent", "claude"), "the task in-a-bucket is in the bucket work")
+	have(must("", "task", "new", "--bucket", "work", "In a bucket", "--agent", "claude"), "the task in-a-bucket is in the bucket work")
+	have(must("", "task", "new", "Another one", "app", "--bucket=work", "--agent", "claude"), "the task another-one is in the bucket work")
+	if out, err := l.fride("", "task", "new", "No wall by mistake", "app", "--bucket", ""); err == nil {
+		t.Errorf("an empty --bucket is default:\n%s", out)
+	}
+	have(must("", "bucket", "new", "--help"), "--commit-email", "--no-wall")
 	if out := must("", "task", "ls"); strings.Contains(out, "in-a-bucket") {
 		t.Errorf("default has the bucket's task:\n%s", out)
 	}
@@ -435,13 +445,17 @@ func TestBucketCommands(t *testing.T) {
 	}
 	have(must("t\nmade-on-its-page\n", "bucket", "sign-in", "work"), "Work is signed in")
 	have(must("", "bucket", "list"), "ends in 4 days")
+	have(must("other\n"+strings.Replace(l.host, "127.0.0.1", "localhost", 1)+"\nmade-on-its-page\nJane\njane@other.example.com\n", "bucket", "sign-in", "work", "--add"), "Work is signed in")
+	if out, err := l.fride("", "bucket", "sign-in", "work"); err == nil || !strings.Contains(out, "git, gitlab") && !strings.Contains(out, "gitlab, git") {
+		t.Errorf("which of two logins is not asked: %v\n%s", err, out)
+	}
 
 	have(must("", "bucket", "stop", "work"), "Work is asleep")
 	if out, err := l.fride("Wrok\n", "bucket", "delete", "work"); err == nil {
 		t.Errorf("deleted by a wrong name:\n%s", out)
 	}
 	out = must("Work\n", "bucket", "delete", "work")
-	have(out, "2 task(s)", "fride bucket restore ")
+	have(out, "3 task(s)", "fride bucket restore ")
 	entry := strings.TrimSpace(out[strings.LastIndex(out, " ")+1:])
 	have(must("", "bucket", "list"), "deleted: Work")
 	have(must("", "bucket", "restore", entry), "Work is back, asleep")

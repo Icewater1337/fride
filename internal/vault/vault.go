@@ -97,6 +97,11 @@ func (v *Vault) Set(bucket, name string, value []byte) error {
 		return err
 	}
 	defer unlock()
+	// Never the first thing in a bucket's folder: what comes late for one that
+	// was deleted would leave something that is no bucket and blocks its name.
+	if _, err := os.Stat(filepath.Dir(v.path(bucket))); err != nil {
+		return fmt.Errorf("there is no bucket %q to keep a secret for: %w", bucket, err)
+	}
 	f, err := v.load(bucket)
 	if err != nil {
 		return err

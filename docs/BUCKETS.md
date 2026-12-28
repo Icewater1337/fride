@@ -64,7 +64,10 @@ here. Only then does the task go from here, and a copy stays in *Recently
 deleted* for 30 days. If anything differs, it stays here.
 
 - Repositories the bucket lacks are added to it, if you agree.
-- Ignored files, such as `.env`, and secrets stay behind.
+- Ignored files, such as `.env`, and secrets do not go along. They are removed
+  with the old workspace, and are not in its copy either.
+- The Review tab's record of who wrote which line goes only with the
+  conversation: it holds every line an agent wrote, those in ignored files too.
 - The agent's conversation comes along if you say so: it can hold anything that
   was read or said here.
 
@@ -196,7 +199,7 @@ They talk to the running `fride serve`.
 | `fride bucket` | the buckets, what they need from you, and the deleted ones |
 | `fride bucket new [<name>]` | make one; `--help` lists the flags that answer its questions beforehand |
 | `fride bucket start`, `stop <bucket>` | wake it, put it to sleep |
-| `fride bucket sign-in <bucket> [<login>]` | sign in again, or at another server |
+| `fride bucket sign-in <bucket> [<login>]` | sign in again; with `--add` at another server |
 | `fride bucket delete <bucket>`, `restore <deleted>` | |
 | `fride task new --bucket <bucket> <name> [<repo>…]` | a task in it |
 | `fride task move <task> @<bucket> [--conversation] [--add-repos]` | |

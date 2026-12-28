@@ -113,6 +113,15 @@ func (files Files) loadState() (State, error) {
 	return s, nil
 }
 
+// HasMachine is an error unless the bucket's virtual machine is this one.
+func HasMachine(stateDir, id, machine string) error {
+	st, err := loadState(stateDir, id)
+	if err == nil && (machine == "" || st.Sandbox != machine) {
+		err = fmt.Errorf("%s is not the virtual machine of %s", machine, id)
+	}
+	return err
+}
+
 func saveState(stateDir, id string, s State) error {
 	return atomicfile.WriteJSON(FilesOf(stateDir, id).state(), s, 0o600)
 }

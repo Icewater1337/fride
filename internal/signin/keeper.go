@@ -34,6 +34,7 @@ type kept struct {
 	dirty  bool      // not in the vault yet
 	tried  time.Time // the last renewal that failed
 	note   string    // why
+	gone   bool      // the bucket is being deleted: nothing is kept any more
 }
 
 // Status is a login without its secrets.
@@ -61,6 +62,8 @@ func (k *Keeper) at(bucket, id string) *kept {
 	return k.known[key]
 }
 
+var errGone = errors.New("the bucket is being deleted")
+
 func (k *Keeper) load(c *kept, bucket, id string) error {
 	if c.loaded {
 		return nil
@@ -74,6 +77,9 @@ func (k *Keeper) load(c *kept, bucket, id string) error {
 }
 
 func (k *Keeper) store(c *kept, bucket, id string) error {
+	if c.gone {
+		return errGone
+	}
 	b, err := json.Marshal(c.login)
 	if err != nil {
 		return err
@@ -117,6 +123,27 @@ func (k *Keeper) Set(bucket, id string, l Login) error {
 		return err
 	}
 	return nil
+}
+
+// Take is a bucket's logins of these ids, for a bucket that is about to be
+// deleted: they are to be ended at their servers. A renewal that is under way
+// is waited for, and nothing is renewed or kept after that, until Forget.
+func (k *Keeper) Take(bucket string, ids []string) map[string]Login {
+	out := map[string]Login{}
+	for _, id := range ids {
+		c := k.at(bucket, id)
+		c.op.Lock()
+		c.mu.Lock()
+		if err := k.load(c, bucket, id); err != nil {
+			log.Printf("bucket %s: the login %s cannot be read, so it is not ended at its server: %v", bucket, id, err)
+		} else if c.have {
+			out[id] = c.login
+		}
+		c.have, c.gone = false, true
+		c.mu.Unlock()
+		c.op.Unlock()
+	}
+	return out
 }
 
 // Forget drops what is known of a bucket that is deleted.
@@ -196,7 +223,11 @@ func (k *Keeper) Fresh(ctx context.Context, bucket, id string, s Server) (l Logi
 	if !l.due() || wait {
 		return l, false, nil
 	}
-	next, err := s.Renew(ctx, l)
+	// Whoever asked may go away. The server ends the old login all the same,
+	// and what it answers is then the only one there is.
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
+	defer cancel()
+	next, err := s.Renew(rctx, l)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch {
@@ -220,12 +251,17 @@ func (k *Keeper) Fresh(ctx context.Context, bucket, id string, s Server) (l Logi
 
 // Check asks the server whether it still takes a login, and notes the answer.
 func (k *Keeper) Check(ctx context.Context, bucket, id string, s Server) (Account, error) {
-	l, err := k.Login(bucket, id)
+	l, _, err := k.Fresh(ctx, bucket, id, s)
 	if err != nil {
 		return Account{}, err
 	}
 	a, err := s.Who(ctx, l.Token, l.OAuth)
 	refused := errors.Is(err, ErrRefused)
+	if refused && !l.Refused && l.Refresh != "" && time.Now().After(l.Expires) {
+		// It has run out and could not be renewed just now, which is not the
+		// server's last word: that one would never be renewed again.
+		return a, fmt.Errorf("the login has run out, and %s", k.Status(bucket, id).Note)
+	}
 	if err != nil && !refused {
 		return a, err
 	}

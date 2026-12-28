@@ -12,6 +12,7 @@
 
 const panelsUI = {
   list: [],
+  of: {},               // by a bucket's address: what it last answered
   confirmRisky: false,
   current: '',          // the panel shown in #panel, '' when none
   frames: [],           // {panel, frame, errorHost}; a frame's window is looked up when a message comes
@@ -58,8 +59,10 @@ function panelDoc(id, html) {
 
 // mountPanel draws a panel into host: a frame, and above it a bar that shows
 // the panel's error, if it throws, with a way to tell the orchestrator. node is
-// the address of the bucket it lives in, '' for this FrIDE's own.
-function mountPanel(host, id, html, cls, node = '') {
+// the address of the bucket it lives in, '' for this FrIDE's own: what it may
+// reach. Without one there is no panel, since any guess could be the wrong one.
+function mountPanel(host, id, html, cls, node) {
+  if (typeof node !== 'string') throw new Error('a panel needs to know whose it is');
   const errorHost = el('div', 'panel-err hidden');
   const frame = el('iframe', cls || 'panel-frame');
   frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox');
@@ -237,15 +240,28 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', sendPanelT
 
 /* the tabs in the top bar */
 
+// panelsOf is the panels of a bucket, or what they last were when it does not
+// answer in time. One question at a time: an engine that hangs must not use up
+// the connections the browser has for everything else.
+async function panelsOf(node) {
+  const of = panelsUI.of[node] ||= { list: [], asking: null };
+  of.asking ||= (async () => {
+    try {
+      const res = await fetch(addr(nodeBase(node) + '/panels'), { signal: AbortSignal.timeout(8000) });
+      if (res.ok) of.list = ((await res.json()).panels || []).map(p => ({ ...p, node }));
+    } catch { /* as it was */ }
+    of.asking = null;
+  })();
+  await Promise.race([of.asking, new Promise(r => setTimeout(r, 1500))]);
+  return of.list;
+}
+
 async function loadPanels() {
   let v;
   try { v = await api.get('/api/panels'); } catch { return; }
   panelsUI.confirmRisky = !!v.confirmRisky;
   // Each bucket's orchestrator has panels of its own, there while it is awake.
-  const lists = await Promise.all(awakeBuckets().map(async b => {
-    const node = bucketAt(b.id);
-    try { return ((await api.get(nodeBase(node) + '/panels')).panels || []).map(p => ({ ...p, node })); } catch { return []; }
-  }));
+  const lists = await Promise.all(awakeBuckets().map(b => panelsOf(bucketAt(b.id))));
   const shape = () => JSON.stringify([buckets.show, panelsUI.list.map(p => [p.node, p.id, p.title, p.version, p.hidden])]);
   panelsUI.list = (v.panels || []).map(p => ({ ...p, node: '' })).concat(lists.flat()).filter(p => inShownBucket(p.node));
   if (shape() !== panelsUI.shape) { panelsUI.shape = shape(); renderPanelNav(); }
