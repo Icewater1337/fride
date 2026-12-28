@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/Icewater1337/fride/internal/bucket"
-	"github.com/Icewater1337/fride/internal/signin"
 	"github.com/Icewater1337/fride/internal/vault"
 )
 
@@ -150,17 +149,18 @@ func TestSandboxWalls(t *testing.T) {
 	f, home, keys := sandboxFride(t, "private", "work")
 
 	// Two buckets, each with a login. private also has something to hide.
-	keep := vault.Open(filepath.Join(home, "buckets"), vault.KeyFile(keys))
 	secret := func(id string) string { return "fake-token-of-" + id + "-0123456789" }
 	box := map[string]string{}
 	for _, id := range []string{"private", "work"} {
-		f.call("POST", "/api/buckets", map[string]any{"id": id, "runs_in": "sbx", "memory_mb": bucket.MinMemoryMB,
-			"commit": map[string]string{"name": "Jane", "email": "jane@" + id + ".example.com"},
-			"git": map[string]any{"identities": []map[string]string{{"id": "forge", "kind": "gitlab", "host": "gitlab." + id + ".example.com",
-				"name": "Jane", "email": "jane@" + id + ".example.com", "sign_in": "token"}}}}, nil)
-		if err := signin.NewKeeper(keep).Set(id, "forge", signin.Login{Token: secret(id)}); err != nil {
-			t.Fatal(err)
+		var in struct {
+			ID string `json:"id"`
 		}
+		// Of a kind that is not asked whether it takes the token.
+		f.call("POST", "/api/signin", map[string]string{"kind": "generic", "host": "git." + id + ".example.com", "token": secret(id)}, &in)
+		f.call("POST", "/api/buckets", map[string]any{"id": id, "runs_in": "sbx", "memory_mb": bucket.MinMemoryMB, "signins": map[string]string{"forge": in.ID},
+			"commit": map[string]string{"name": "Jane", "email": "jane@" + id + ".example.com"},
+			"git": map[string]any{"identities": []map[string]string{{"id": "forge", "kind": "generic", "host": "git." + id + ".example.com",
+				"name": "Jane", "email": "jane@" + id + ".example.com", "sign_in": "token"}}}}, nil)
 		f.call("POST", "/api/buckets/"+id+"/start", nil, nil)
 		var st bucket.State
 		b, _ := os.ReadFile(filepath.Join(home, "buckets", id, "state.json"))
@@ -260,6 +260,19 @@ func TestSandboxWalls(t *testing.T) {
 	// Its own token is not in there either, let alone the other's.
 	if strings.Contains(got, secret("work")) || !strings.Contains(got, "standin fride-guarded-") {
 		t.Errorf("work's login:\n%s", got)
+	}
+	// Outside, sbx gets it for the bucket's own machine and for no other.
+	token := func(machine string) (string, error) {
+		cmd := exec.Command(filepath.Join(filepath.Dir(home), "fride"), "bucket", "token", "--home", home, "work", "forge", machine)
+		cmd.Env = append(os.Environ(), vault.KeyFileEnv+"="+keys)
+		out, err := cmd.Output()
+		return string(out), err
+	}
+	if out, err := token(box["work"]); err != nil || out != secret("work") {
+		t.Errorf("the login is not handed out: %v", err)
+	}
+	if out, err := token(box["private"]); err == nil || out != "" {
+		t.Error("the login is handed out to another bucket's machine")
 	}
 	// And the front is as it was.
 	if code, b := f.try("GET", "/api/node/@private/tasks", nil); code != 200 || !bytes.Contains(b, []byte(plan)) {
