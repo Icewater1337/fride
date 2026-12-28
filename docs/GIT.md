@@ -132,3 +132,38 @@ until it is set again; until then a session gets it as `GH_TOKEN` (and
 The helper reads the FrIDE home it was given (`--home`), not
 `$FRIDE_HOME`, so it answers for the FrIDE that started the task whatever an
 agent's shell sets later.
+
+## Logins of buckets
+
+A [bucket](BUCKETS.md) has identities of its own, made with it or in its
+settings. What is above holds for them inside the bucket. This is different:
+
+- **There is no way around them.** Where no identity fits, the bucket's commit
+  identity signs the commit and nothing is pushed. This computer's git
+  settings, its `gh` and `glab` logins, and other buckets' are never used.
+- **The token is kept by the FrIDE you look at**, encrypted, with the key in the
+  keychain. A bucket in a virtual machine never gets it: requests to the login's
+  server get it on their way out.
+- **You can sign in directly**, without making a token.
+
+| Server | Direct sign-in |
+|---|---|
+| github.com and GitHub Enterprise | needs `gh` here (`brew install gh`) |
+| gitlab.com, and your own GitLab from 19.7 | needs `glab` 1.136 or newer here (`brew install glab`) |
+| your own GitLab, 17.9 to 19.6 | the same, and the ID of an application you add there once. FrIDE shows the page, the name and the scopes |
+| an older GitLab, or another git server | not possible; use an access token |
+
+A direct login reaches every repository of the account. To give a bucket less,
+use a fine-grained access token on GitHub, or a project token on GitLab.
+
+For an access token tick `repo` and `workflow` at GitHub, or `api` and
+`write_repository` at GitLab.
+
+While a bucket is awake, FrIDE renews its direct GitLab logins itself, also
+while agents work, and asks each server once an hour whether a login still
+holds. One that is refused, or ends within 14 days, is marked on the bucket,
+with *Sign in again* beside it. A sleeping bucket's logins are looked at when
+it starts.
+
+GitHub keeps ten direct logins of one tool per account and drops the oldest for
+an eleventh. FrIDE says so from the eighth on. Access tokens do not count.

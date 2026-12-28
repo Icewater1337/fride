@@ -10,6 +10,11 @@
   runs in a virtual machine of Docker Sandboxes: no files, ports or logins of
   this computer or of another bucket, and only the hosts it names. Its git
   tokens stay outside. Panels reach only the bucket they were made in.
+  A new bucket asks for its git login, by a direct sign-in with GitHub or
+  GitLab or with an access token, and for who commits in it. Tasks move from
+  `default` into a bucket, checked on arrival and with a copy kept for 30 days,
+  as is a deleted bucket. `fride bucket` does the same in a terminal, and
+  `fride task new --bucket` makes a task in one.
 - Orchestrator: a Codex or Antigravity task that keeps working is no longer
   reported stalled 20 minutes after the first look, and its inbox thread keeps
   getting progress notes. Without a transcript to follow, screen activity now

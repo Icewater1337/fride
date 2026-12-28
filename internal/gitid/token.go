@@ -96,5 +96,5 @@ func RemoveToken(stateDir, id string) error {
 	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return removeGH(stateDir, id)
+	return errors.Join(removeGH(stateDir, id), removeGlab(stateDir, id))
 }

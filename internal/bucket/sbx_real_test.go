@@ -73,7 +73,7 @@ func TestRealSandboxGuardsLogins(t *testing.T) {
 	}
 	const first, second = "fake-token-one-0123456789", "fake-token-two-0123456789"
 	write(first)
-	p.Token = func(string, string) string { return "/bin/cat '" + file + "'" }
+	p.Token = func(string, string, string) string { return "/bin/cat '" + file + "'" }
 	// Inside, this computer is host.docker.internal; sbx's proxy and with that
 	// its rules and secrets call it localhost.
 	p.allow = map[string]string{"localhost:" + port: "localhost:" + port}

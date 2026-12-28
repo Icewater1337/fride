@@ -19,6 +19,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/Icewater1337/fride/internal/mem"
 	"github.com/Icewater1337/fride/internal/procgroup"
 )
@@ -44,8 +46,9 @@ type SbxPlace struct {
 	// to be downloaded first and may not be.
 	Engine func(ctx context.Context, log io.Writer) (path string, err error)
 	// Token is the command that prints the token of a login, which sbx runs
-	// on this computer.
-	Token func(bucket, login string) string
+	// on this computer. It is good for one machine: that of a deleted bucket
+	// must not get the logins of a new one of the same name.
+	Token func(bucket, login, machine string) string
 	// Template is the image of the machine, "" for DefaultTemplate.
 	Template string
 
@@ -335,6 +338,37 @@ func sandboxName(f Files, id string) string {
 	return "fride-bucket-" + id + "-" + hex.EncodeToString(sum[:3])
 }
 
+// namedElsewhere reports whether another bucket than the one with the files f,
+// here or in the trash, has the machine of this name. One whose state cannot
+// be read is an error: it could be that one.
+func namedElsewhere(f Files, name string) (bool, error) {
+	dir := filepath.Dir(f.Root)
+	if filepath.Base(dir) == ".trash" {
+		dir = filepath.Dir(dir)
+	}
+	for _, pattern := range []string{"*", filepath.Join(".trash", "*")} {
+		roots, err := filepath.Glob(filepath.Join(globEscape(dir), pattern))
+		if err != nil {
+			return false, err
+		}
+		for _, root := range roots {
+			if root == f.Root {
+				continue
+			}
+			st, err := Files{root}.loadState()
+			if err != nil && !errors.Is(err, unix.ENOTDIR) {
+				return false, err
+			}
+			if st.Sandbox == name {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+var globEscape = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`).Replace
+
 // status is sbx's word for the machine, "" when there is none.
 func (p *SbxPlace) status(ctx context.Context, name string) (string, error) {
 	out, err := p.run(ctx, nil, "ls", "--json")
@@ -367,13 +401,24 @@ func (p *SbxPlace) ensure(ctx context.Context, o Launch) (name string, err error
 		return "", err
 	}
 	st, err := p.status(ctx, name)
+	// One that is there already is of an earlier bucket of this name, which may
+	// be in the trash, with that one's files in it. That bucket's name is not
+	// free either while its machine is gone or was never made: when its time in
+	// the trash is over, the machine of that name is deleted.
+	for n := 2; first && err == nil; n++ {
+		taken := st != ""
+		if !taken {
+			taken, err = namedElsewhere(o.Files, name)
+		}
+		if !taken || err != nil {
+			break
+		}
+		name = sandboxName(o.Files, o.Bucket.ID) + "-" + strconv.Itoa(n)
+		o.State.Sandbox = name
+		st, err = p.status(ctx, name)
+	}
 	if err != nil {
 		return "", err
-	}
-	if first && st != "" {
-		// Left of another bucket of this name, with that one's files in it.
-		o.State.Sandbox = ""
-		return "", Needs{{Text: "there is a virtual machine " + name + " already, which this bucket did not make. Remove it if nothing in it is needed", Command: "sbx rm " + name}}
 	}
 	if st != "running" {
 		if err := room(); err != nil {
@@ -598,6 +643,20 @@ func (p *SbxPlace) install(ctx context.Context, name, engine string) error {
 	return err
 }
 
+// Halt stops the machine of a bucket that is deleted, with whatever its agents
+// left running in it.
+func (p *SbxPlace) Halt(ctx context.Context, o Launch) error {
+	name, err := machine(o)
+	if o.State.Sandbox == "" || err != nil {
+		return err
+	}
+	if st, err := p.status(ctx, name); err != nil || st != "running" {
+		return err
+	}
+	_, err = p.run(ctx, nil, "stop", name)
+	return err
+}
+
 // Remove deletes the machine and with it everything in it. Its rules and
 // placeholders go with it.
 func (p *SbxPlace) Remove(ctx context.Context, o Launch) error {
@@ -605,7 +664,7 @@ func (p *SbxPlace) Remove(ctx context.Context, o Launch) error {
 	if name == "" {
 		return nil // it never had one
 	}
-	if name != sandboxName(o.Files, o.Bucket.ID) {
+	if own := sandboxName(o.Files, o.Bucket.ID); name != own && !strings.HasPrefix(name, own+"-") {
 		// The folder was moved, or state.json was edited. Deleting a machine
 		// by a name from a file is not something to guess about.
 		return fmt.Errorf("the virtual machine %s does not look like this bucket's; remove it yourself if it is: sbx rm %s", name, name)

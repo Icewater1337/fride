@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/Icewater1337/fride/internal/config"
@@ -97,11 +98,19 @@ func cmdFleet(args []string) {
 func cmdTaskMove(cfg *config.Config, st *store.Store, args []string) {
 	noAgent, args := flagBool(args, "--no-agent")
 	startStack, args := flagBool(args, "--stack")
+	talk, args := flagBool(args, "--conversation")
+	addRepos, args := flagBool(args, "--add-repos")
 	if len(args) < 2 {
-		check(fmt.Errorf("usage: fride task move <task> <computer> [--stack] [--no-agent]"))
+		check(fmt.Errorf("usage: fride task move <task> <computer|@bucket> [--stack] [--no-agent] [--conversation] [--add-repos]"))
 	}
 	t := resolveTask(cfg, st, args[:1])
 	to := args[1]
+	if strings.HasPrefix(to, "@") {
+		fmt.Println("ignored files (.env, build output) and secrets do not go along and are removed here; a copy of the rest stays in the trash for 30 days")
+		if !talk {
+			fmt.Println("the agent's conversation stays in the copy; --conversation takes it along")
+		}
+	}
 	fmt.Printf("moving %s to %s — its agent and stack stop here…\n", t.Slug, to)
 	var res struct {
 		Node  string   `json:"node"`
@@ -109,7 +118,8 @@ func cmdTaskMove(cfg *config.Config, st *store.Store, args []string) {
 		Notes []string `json:"notes"`
 	}
 	check(serverCall("POST", "/api/tasks/"+t.Slug+"/move",
-		map[string]any{"to": to, "startAgent": !noAgent, "startStack": startStack}, &res, 30*time.Minute))
+		map[string]any{"to": to, "startAgent": !noAgent, "startStack": startStack,
+			"conversation": talk, "addRepos": addRepos}, &res, 30*time.Minute))
 	fmt.Printf("%s is now on %s: %s\n", t.Slug, res.Node, res.Moved)
 	for _, n := range res.Notes {
 		fmt.Printf("  %s\n", n)

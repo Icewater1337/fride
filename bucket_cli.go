@@ -1,21 +1,22 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/Icewater1337/fride/internal/bucket"
 	"github.com/Icewater1337/fride/internal/config"
 	"github.com/Icewater1337/fride/internal/settings"
+	"github.com/Icewater1337/fride/internal/signin"
 	"github.com/Icewater1337/fride/internal/vault"
 )
 
-// openBuckets is the buckets of this FrIDE and their secrets.
-func openBuckets(cfg *config.Config) (*bucket.Manager, *vault.Vault, error) {
-	keep := openVault(cfg.StateDir)
+// openBuckets is the buckets of this FrIDE and their logins.
+func openBuckets(cfg *config.Config) (*bucket.Manager, *signin.Keeper, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, nil, err
@@ -31,22 +32,7 @@ func openBuckets(cfg *config.Config) (*bucket.Manager, *vault.Vault, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	m.Prepare = func(_ context.Context, b bucket.Bucket, h *bucket.Hello) error {
-		h.Tokens = map[string]string{}
-		for _, id := range b.Git.Identities {
-			tok, err := keep.Get(b.ID, vault.GitToken(id.ID))
-			switch {
-			case err == nil:
-				h.Tokens[id.ID] = string(tok)
-			case !errors.Is(err, vault.ErrNone):
-				return err
-			case id.SignIn != "":
-				h.Tokens[id.ID] = "" // its login is kept here, and there is none
-			}
-		}
-		return nil
-	}
-	return m, keep, nil
+	return m, signin.NewKeeper(openVault(cfg.StateDir)), nil
 }
 
 func openVault(stateDir string) *vault.Vault {
@@ -56,32 +42,62 @@ func openVault(stateDir string) *vault.Vault {
 
 // tokenCommand is the command that prints a login's token, which a sandbox's
 // proxy runs whenever it needs it: `fride bucket token --home <dir> <bucket>
-// <login>`. So the token itself is in no file and not in the sandboxes' own
+// <login> <machine>`. So the token itself is in no file and not in the sandboxes' own
 // store, and one that was renewed needs no telling.
-func tokenCommand(exe, stateDir string) func(bucketID, login string) string {
-	return func(bucketID, login string) string {
+func tokenCommand(exe, stateDir string) func(bucketID, login, machine string) string {
+	return func(bucketID, login, machine string) string {
 		pre := ""
 		if f := os.Getenv(vault.KeyFileEnv); f != "" {
 			pre = "/usr/bin/env " + vault.KeyFileEnv + "=" + shellQuote(f) + " "
 		}
-		return pre + shellQuote(exe) + " bucket token --home " + shellQuote(stateDir) + " " + bucketID + " " + login
+		return pre + shellQuote(exe) + " bucket token --home " + shellQuote(stateDir) + " " + bucketID + " " + login + " " + machine
 	}
 }
 
 func cmdBucket(cfg *config.Config, args []string) {
-	usage := errors.New("usage: fride bucket token --home <dir> <bucket> <login>")
+	usage := errors.New("usage: fride bucket list | new | start <bucket> | stop <bucket> | sign-in <bucket> [<login> | --add] | delete <bucket> | restore <deleted>")
 	if len(args) == 0 {
-		check(usage)
+		args = []string{"list"}
 	}
-	switch args[0] {
-	case "token": // internal: tokenCommand
-		home, rest := flagValue(args[1:], "--home")
-		if home == "" || len(rest) != 2 || !bucket.ValidID(rest[0]) || !settings.ValidGitID(rest[1]) {
+	one := func(rest []string) string {
+		if len(rest) != 1 || strings.HasPrefix(rest[0], "-") {
 			check(usage)
 		}
-		tok, err := openVault(home).Get(rest[0], vault.GitToken(rest[1]))
+		return rest[0]
+	}
+	switch args[0] {
+	case "list", "ls":
+		bucketLs(os.Stdout)
+	case "new":
+		bucketNew(args[1:])
+	case "start", "stop":
+		id := one(args[1:])
+		var b bucketInfo
+		check(serverCall("POST", "/api/buckets/"+url.PathEscape(id)+"/"+args[0], nil, &b, 10*time.Minute))
+		fmt.Printf("%s is %s\n", b.Label, b.State)
+	case "sign-in":
+		add, rest := flagBool(args[1:], "--add")
+		login := ""
+		if len(rest) == 2 && !add {
+			rest, login = rest[:1], rest[1]
+		}
+		bucketSignIn(one(rest), login, add)
+	case "delete", "rm":
+		confirm, rest := flagValue(args[1:], "--confirm")
+		bucketRm(one(rest), confirm)
+	case "restore":
+		var b bucketInfo
+		check(serverCall("POST", "/api/deleted-buckets/"+url.PathEscape(one(args[1:]))+"/restore", nil, &b, time.Minute))
+		fmt.Printf("%s is back, asleep. Its logins are not kept: fride bucket sign-in %s\n", b.Label, b.ID)
+	case "token": // internal: tokenCommand
+		home, rest := flagValue(args[1:], "--home")
+		if home == "" || len(rest) != 3 || !bucket.ValidID(rest[0]) || !settings.ValidGitID(rest[1]) {
+			check(usage)
+		}
+		check(bucket.HasMachine(home, rest[0], rest[2]))
+		l, err := signin.Read(openVault(home), rest[0], rest[1])
 		check(err)
-		fmt.Print(string(tok))
+		fmt.Print(l.Token)
 	default:
 		check(usage)
 	}

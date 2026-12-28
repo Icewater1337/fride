@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -36,6 +37,9 @@ type GitIdentity struct {
 	// configuration in charge.
 	Name  string `json:"name,omitempty"`
 	Email string `json:"email,omitempty"`
+	// OAuth marks a GitLab login whose token is an OAuth one and not an access
+	// token: glab sends it differently, and it is renewed while tasks run.
+	OAuth bool `json:"oauth,omitempty"`
 	// Managed marks an identity the companion pushed. It is never read from
 	// or written to config.json: the file it comes from says it.
 	Managed bool `json:"-"`
@@ -85,6 +89,25 @@ func (g GitIdentity) Validate() error {
 // and without :443, which is https's own port.
 func HostKey(host string) string {
 	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ":443")
+}
+
+// Loopback reports whether a host is this computer itself, where a server is
+// spoken to over plain http, as browsers do too.
+func Loopback(host string) bool {
+	h := HostKey(host)
+	if name, _, err := net.SplitHostPort(h); err == nil {
+		h = name
+	}
+	ip := net.ParseIP(h)
+	return h == "localhost" || ip != nil && ip.IsLoopback()
+}
+
+// HostURL is the address of a git server, without a slash at the end.
+func HostURL(host string) string {
+	if Loopback(host) {
+		return "http://" + HostKey(host)
+	}
+	return "https://" + HostKey(host)
 }
 
 // ManagedGitFile is where the companion's identities live, beside

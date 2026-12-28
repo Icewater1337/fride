@@ -16,8 +16,10 @@ import (
 	"github.com/Icewater1337/fride/internal/bucket"
 	"github.com/Icewater1337/fride/internal/config"
 	"github.com/Icewater1337/fride/internal/settings"
+	"github.com/Icewater1337/fride/internal/signin"
 	"github.com/Icewater1337/fride/internal/store"
 	"github.com/Icewater1337/fride/internal/term"
+	"github.com/Icewater1337/fride/internal/vault"
 )
 
 // An engine's answer arrives under the front's own origin, so nothing in it
@@ -100,6 +102,29 @@ func TestPatchedReplacesWholeFields(t *testing.T) {
 	}
 }
 
+// Who commits is corrected in one place, and the logins that had the same
+// identity follow; one with its own keeps it.
+func TestACorrectedCommitIdentityReachesTheLogins(t *testing.T) {
+	login := func(id, email string) bucket.Identity {
+		return bucket.Identity{GitIdentity: settings.GitIdentity{ID: id, Kind: "generic", Host: id + ".example.com", Name: "Jane", Email: email}}
+	}
+	b := bucket.Bucket{ID: "work", RunsIn: bucket.Here, Commit: bucket.Person{Name: "Jane", Email: "wrong@example.com"},
+		Git: bucket.Git{Identities: []bucket.Identity{login("a", "wrong@example.com"), login("b", "other@example.com")}}}
+	got, err := patched(b, strings.NewReader(`{"commit":{"name":"Jane D","email":"right@example.com"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := got.Git.Identities[0]; a.Name != "Jane D" || a.Email != "right@example.com" {
+		t.Errorf("the login still commits as %s <%s>", a.Name, a.Email)
+	}
+	if o := got.Git.Identities[1]; o.Name != "Jane" || o.Email != "other@example.com" {
+		t.Errorf("a login of its own changed: %+v", o)
+	}
+	if b.Git.Identities[0].Email != "wrong@example.com" {
+		t.Error("the settings before were changed too")
+	}
+}
+
 // front is a server with the buckets named, which run in place.
 func front(t *testing.T, place bucket.Place, names ...string) *Server {
 	t.Helper()
@@ -114,7 +139,7 @@ func front(t *testing.T, place bucket.Place, names ...string) *Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.EnableBuckets(m)
+	s.EnableBuckets(m, signin.NewKeeper(vault.Open(bucket.Dir(home), vault.KeyFile(filepath.Join(home, "key")))))
 	t.Cleanup(s.StopBuckets)
 	for _, n := range names {
 		id, in, _ := strings.Cut(n, ":")
@@ -260,7 +285,7 @@ func TestBoardFilesAreKept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	second.EnableBuckets(m)
+	second.EnableBuckets(m, s.buckets.keep)
 	defer second.StopBuckets()
 	second.bucketBoard() // sees it empty
 	if err := os.WriteFile(path, []byte(now), 0o600); err != nil {

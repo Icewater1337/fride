@@ -21,6 +21,7 @@ import (
 	"github.com/Icewater1337/fride/internal/atomicfile"
 	"github.com/Icewater1337/fride/internal/bucket"
 	"github.com/Icewater1337/fride/internal/fleet"
+	"github.com/Icewater1337/fride/internal/signin"
 	"github.com/Icewater1337/fride/internal/stack"
 	"github.com/Icewater1337/fride/internal/store"
 )
@@ -39,6 +40,11 @@ type bucketsState struct {
 
 	mu    sync.Mutex
 	known map[string]*engineView
+
+	keep  *signin.Keeper
+	flows map[string]*flow // sign-ins that no bucket has taken yet (logins.go)
+	// ending are the logins that are being ended at their servers.
+	ending sync.WaitGroup
 }
 
 // engineView is what the front knows of a bucket's engine besides its
@@ -54,10 +60,12 @@ type engineView struct {
 	kept   []byte        // what board.json holds
 	saved  time.Time     // when board.json was last written
 	used   time.Time     // when somebody last did something in the bucket
+	// checked is when its logins were last tried at their servers.
+	checked time.Time
 }
 
 // EnableBuckets makes this server the front of m's buckets.
-func (s *Server) EnableBuckets(m *bucket.Manager) {
+func (s *Server) EnableBuckets(m *bucket.Manager, keep *signin.Keeper) {
 	dial := (&net.Dialer{Timeout: 5 * time.Second}).DialContext
 	client := func(timeout time.Duration) *http.Client {
 		return &http.Client{
@@ -71,7 +79,9 @@ func (s *Server) EnableBuckets(m *bucket.Manager) {
 		m: m, mirrors: fleet.NewMirrors(nil),
 		client: client(8 * time.Second), stream: client(0), patient: client(abortWait),
 		known: map[string]*engineView{},
+		keep:  keep, flows: map[string]*flow{},
 	}
+	m.Prepare = s.prepare
 	m.Started = func(ctx context.Context, e *bucket.Engine) error {
 		// Before anybody uses it: the slots it must keep off.
 		return s.syncEngine(ctx, e)
@@ -95,9 +105,17 @@ func (s *Server) StopBuckets() {
 	if s.buckets == nil {
 		return
 	}
+	s.dropOldFlows(true)
 	s.buckets.mirrors.Close("", "")
 	s.buckets.saveBoards(true)
 	s.buckets.m.Close()
+	// Logins that end now, for as long as somebody waits for this to stop.
+	ended := make(chan struct{})
+	go func() { s.buckets.ending.Wait(); close(ended) }()
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+	}
 }
 
 func (b *bucketsState) remote(e *bucket.Engine) remote {
@@ -312,7 +330,14 @@ const syncEvery = 5 * time.Second
 // runBuckets keeps in touch with the engines and puts idle ones to sleep.
 func (s *Server) runBuckets() {
 	go s.buckets.m.StartAgain()
+	go func() {
+		for {
+			s.buckets.m.Expire(time.Now())
+			time.Sleep(24 * time.Hour)
+		}
+	}()
 	for range time.Tick(syncEvery) {
+		s.dropOldFlows(false)
 		for _, e := range s.buckets.m.Engines() {
 			go s.lookAfter(e)
 		}
@@ -343,6 +368,7 @@ func (s *Server) lookAfter(e *bucket.Engine) {
 	}
 	b.askBoard(e, syncEvery)
 	b.m.Retry(e)
+	s.freshLogins(e)
 	s.idleStop(e)
 }
 
@@ -575,6 +601,8 @@ type bucketView struct {
 	// Tasks is how many tasks it holds, as far as is known while it sleeps.
 	Tasks int    `json:"tasks"`
 	Label string `json:"label"`
+	// Logins is how its git logins stand, by identity id.
+	Logins map[string]loginView `json:"logins,omitempty"`
 }
 
 func (s *Server) bucketView(v bucket.View) bucketView {
@@ -585,6 +613,7 @@ func (s *Server) bucketView(v bucket.View) bucketView {
 		}
 		return out
 	}
+	out.Logins = s.loginViews(v.Bucket)
 	s.buckets.mu.Lock()
 	defer s.buckets.mu.Unlock()
 	k := s.buckets.viewLocked(v.ID)
@@ -613,6 +642,10 @@ func (s *Server) handleBuckets(w http.ResponseWriter, r *http.Request) {
 	m := s.buckets.m
 	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/buckets"), "/")
 	id, action, _ := strings.Cut(rest, "/")
+	if what, ok := strings.CutPrefix(action, "logins/"); ok {
+		s.handleLogins(w, r, id, what)
+		return
+	}
 	if id == "" {
 		switch r.Method {
 		case http.MethodGet:
@@ -640,7 +673,17 @@ func (s *Server) handleBuckets(w http.ResponseWriter, r *http.Request) {
 	case action == "" && r.Method == http.MethodPatch:
 		s.changeBucket(w, r, v.Bucket)
 
+	case action == "" && r.Method == http.MethodDelete:
+		s.deleteBucket(w, r, v)
+
 	case action == "start" && r.Method == http.MethodPost:
+		if r.URL.Query().Get("new") == "1" { // its machine is gone
+			if err := m.Renew(id); err != nil {
+				writeErr(w, 400, err)
+				return
+			}
+			s.buckets.forget(id)
+		}
 		if _, err := m.Start(r.Context(), id); err != nil {
 			writeErr(w, 502, err)
 			return
@@ -671,17 +714,149 @@ func (s *Server) handleBuckets(w http.ResponseWriter, r *http.Request) {
 
 // createBucket: POST /api/buckets with a bucket's settings.
 func (s *Server) createBucket(w http.ResponseWriter, r *http.Request) {
-	var b bucket.Bucket
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&b); err != nil {
+	var req struct {
+		bucket.Bucket
+		// Signins are the sign-ins to take the logins from, by identity id.
+		Signins map[string]string `json:"signins"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 		writeErr(w, 400, err)
+		return
+	}
+	b := req.Bucket
+	if b.ID == "" {
+		if b.ID = s.freeID(b.Title); b.ID == "" {
+			writeErr(w, 400, fmt.Errorf("the bucket needs a name with a letter in it"))
+			return
+		}
+	}
+	logins := map[string]signin.Login{}
+	var back []func()
+	defer func() {
+		for _, b := range back {
+			b()
+		}
+	}()
+	for i := range b.Git.Identities {
+		id := &b.Git.Identities[i]
+		from := req.Signins[id.ID]
+		if from == "" {
+			continue
+		}
+		l, undo, err := s.takeLogin(from, id)
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		back = append(back, undo)
+		logins[id.ID] = l
+	}
+	if err := b.Validate(); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	if err := s.buckets.m.Check(r.Context(), b.RunsIn); err != nil {
+		ans := map[string]any{"error": err.Error()}
+		var needs bucket.Needs
+		if errors.As(err, &needs) {
+			ans["needs"] = needs
+		}
+		writeJSON(w, 409, ans)
+		return
+	}
+	if r.URL.Query().Get("check") != "" { // only whether it could be made
+		if err := s.buckets.m.Fits(b); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
 		return
 	}
 	if err := s.buckets.m.Create(b); err != nil {
 		writeErr(w, 400, err)
 		return
 	}
+	s.buckets.forget(b.ID) // what is known of an earlier one with this id
+	s.buckets.keep.Forget(b.ID)
+	for id, l := range logins {
+		if err := s.buckets.keep.Set(b.ID, id, l); err != nil {
+			// All of it or nothing.
+			if derr := s.buckets.m.Discard(b.ID); derr != nil {
+				err = errors.Join(err, derr)
+			}
+			s.buckets.keep.Forget(b.ID)
+			writeErr(w, 500, err)
+			return
+		}
+	}
+	back = nil
 	v, _ := s.findBucket(b.ID)
 	writeJSON(w, 201, v)
+}
+
+// deleteBucket: DELETE /api/buckets/<id>?confirm=<its name>. It goes into the
+// trash without its logins.
+func (s *Server) deleteBucket(w http.ResponseWriter, r *http.Request, v bucketView) {
+	if c := r.URL.Query().Get("confirm"); c == "" || c != v.ID && c != v.Title {
+		writeErr(w, 400, fmt.Errorf("type the bucket's name, %s, to delete it", v.Label))
+		return
+	}
+	s.boardOf(v.ID) // what it holds now, for the trash to say
+	if n, ok := s.findBucket(v.ID); ok {
+		v = n
+	}
+	var ids []string
+	for _, id := range v.Git.Identities {
+		ids = append(ids, id.ID)
+	}
+	logins := s.buckets.keep.Take(v.ID, ids)
+	d, err := s.buckets.m.Delete(v.ID, v.Tasks)
+	s.buckets.keep.Forget(v.ID)
+	if err != nil {
+		writeErr(w, 500, err)
+		return
+	}
+	s.buckets.forget(v.ID)
+	for _, id := range v.Git.Identities {
+		s.endLogin(serverOf(id), logins[id.ID])
+	}
+	writeJSON(w, 200, d)
+}
+
+// handleDeletedBuckets: GET /api/deleted-buckets, POST …/<entry>/restore,
+// DELETE …/<entry> for good.
+func (s *Server) handleDeletedBuckets(w http.ResponseWriter, r *http.Request) {
+	m := s.buckets.m
+	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/deleted-buckets"), "/")
+	entry, action, _ := strings.Cut(rest, "/")
+	switch {
+	case entry == "" && r.Method == http.MethodGet:
+		writeJSON(w, 200, map[string]any{"buckets": m.DeletedBuckets()})
+	case entry != "" && action == "restore" && r.Method == http.MethodPost:
+		id, err := m.Restore(entry)
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		s.buckets.forget(id)
+		v, _ := s.findBucket(id)
+		writeJSON(w, 200, v)
+	case entry != "" && action == "" && r.Method == http.MethodDelete:
+		if err := m.Purge(entry); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	default:
+		writeErr(w, 404, fmt.Errorf("no route for %s %s", r.Method, r.URL.Path))
+	}
+}
+
+// forget drops what the front knows of a bucket's tasks.
+func (b *bucketsState) forget(id string) {
+	b.mu.Lock()
+	delete(b.known, id)
+	b.mu.Unlock()
 }
 
 // changeBucket: PATCH /api/buckets/<id>. A field that is not named stays.
@@ -692,16 +867,31 @@ func (s *Server) changeBucket(w http.ResponseWriter, r *http.Request, b bucket.B
 		writeErr(w, 400, err)
 		return
 	}
-	if err := s.buckets.m.Save(b); err != nil {
-		writeErr(w, 400, err)
-		return
-	}
-	if err := s.buckets.m.Apply(id); err != nil {
-		writeErr(w, 502, fmt.Errorf("saved, but the running bucket did not take it: %w", err))
+	if saved, err := s.saveBucket(b); err != nil {
+		writeErr(w, saveCode(saved), err)
 		return
 	}
 	v, _ := s.findBucket(id)
 	writeJSON(w, 200, v)
+}
+
+// saveBucket changes a bucket's settings, those of a running one too. An error
+// with saved set is the running one's, which has not taken them (yet).
+func (s *Server) saveBucket(b bucket.Bucket) (saved bool, err error) {
+	if err := s.buckets.m.Save(b); err != nil {
+		return false, err
+	}
+	if err := s.buckets.m.Apply(b.ID); err != nil {
+		return true, fmt.Errorf("saved, but the running bucket did not take it: %w", err)
+	}
+	return true, nil
+}
+
+func saveCode(saved bool) int {
+	if saved {
+		return http.StatusBadGateway
+	}
+	return http.StatusBadRequest
 }
 
 // patched is b with the fields of a JSON object replaced, each as a whole:
@@ -727,5 +917,16 @@ func patched(b bucket.Bucket, patch io.Reader) (bucket.Bucket, error) {
 		return b, err
 	}
 	out.ID, out.RunsIn, out.Created = b.ID, b.RunsIn, b.Created
+	// Each login has a commit identity of its own, which counts before the
+	// bucket's. Those that were the bucket's go on being it, or a corrected
+	// address would never reach a commit.
+	if out.Commit != b.Commit {
+		out.Git.Identities = slices.Clone(out.Git.Identities)
+		for i := range out.Git.Identities {
+			if id := &out.Git.Identities[i]; id.Name == b.Commit.Name && id.Email == b.Commit.Email {
+				id.Name, id.Email = out.Commit.Name, out.Commit.Email
+			}
+		}
+	}
 	return out, nil
 }

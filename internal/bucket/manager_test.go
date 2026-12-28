@@ -274,3 +274,121 @@ func TestAnEndedEngineIsOver(t *testing.T) {
 		t.Fatal("still waiting for the child of an engine that has ended")
 	}
 }
+
+// A deleted bucket waits in the trash without its logins, its name is free,
+// and it goes for good only when its time is over.
+func TestDeleteAndTakeBack(t *testing.T) {
+	m, p, dir := open(t)
+	if err := m.Create(work()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Start(context.Background(), "work"); err != nil {
+		t.Fatal(err)
+	}
+	f := m.Files("work")
+	secret := filepath.Join(f.Home(), "secrets", "git", "gl")
+	for _, n := range []string{filepath.Join(f.Root, "vault.json"), secret, filepath.Join(f.Workspaces(), "a", "file")} {
+		if err := errors.Join(os.MkdirAll(filepath.Dir(n), 0o700), os.WriteFile(n, []byte("x"), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d, err := m.Delete("work", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Others()) != 0 || p.removes.Load() != 0 {
+		t.Errorf("buckets %v, %d machines removed", m.Others(), p.removes.Load())
+	}
+	select {
+	case <-p.last.Done:
+	default:
+		t.Error("its engine still runs")
+	}
+	if l := m.DeletedBuckets(); len(l) != 1 || l[0].Tasks != 3 || l[0].Entry != d.Entry || l[0].Bucket.ID != "work" {
+		t.Errorf("the trash: %+v", l)
+	}
+	for _, n := range []string{"vault.json", "home/secrets"} {
+		if _, err := os.Stat(filepath.Join(dir, "buckets", ".trash", d.Entry, n)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s is in the trash: %v", n, err)
+		}
+	}
+
+	// Its name can be used again, and then it cannot come back.
+	if err := m.Create(work()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Restore(d.Entry); err == nil {
+		t.Error("it came back over another one")
+	}
+	if err := m.Discard("work"); err != nil {
+		t.Fatal(err)
+	}
+	if id, err := m.Restore(d.Entry); err != nil || id != "work" {
+		t.Fatalf("%q, %v", id, err)
+	}
+	if v := stateOf(m, "work"); v.State != Asleep || len(m.DeletedBuckets()) != 0 {
+		t.Errorf("back: %+v", v)
+	}
+	if _, err := os.Stat(filepath.Join(f.Workspaces(), "a", "file")); err != nil {
+		t.Error(err)
+	}
+	if st, err := loadState(dir, "work"); err != nil || st.Sandbox != "box" || st.Awake {
+		t.Errorf("its machine: %+v %v", st, err)
+	}
+
+	if d, err = m.Delete("work", 0); err != nil {
+		t.Fatal(err)
+	}
+	before := p.removes.Load()
+	m.Expire(time.Now().Add(Keep - time.Hour))
+	if len(m.DeletedBuckets()) != 1 {
+		t.Error("gone too early")
+	}
+	m.Expire(time.Now().Add(Keep + time.Hour))
+	if len(m.DeletedBuckets()) != 0 || p.removes.Load() != before+1 {
+		t.Errorf("after its time: %+v, %d machines removed", m.DeletedBuckets(), p.removes.Load()-before)
+	}
+	for _, n := range []string{"", "..", "work", "../work-1234567"} {
+		if err := m.Purge(n); err == nil {
+			t.Errorf("%q was removed", n)
+		}
+	}
+	if _, err := m.Delete(Default, 0); err == nil {
+		t.Error("default was deleted")
+	}
+}
+
+// A host nobody can reach from inside is refused before anything is made, and
+// again when it is added; one that was there already blocks nothing.
+func TestHostsThatNeverWork(t *testing.T) {
+	m, err := Open(t.TempDir(), map[string]Place{Sbx: &fakePlace{}, Here: &fakePlace{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := Bucket{ID: "work", RunsIn: Sbx, Commit: Person{Name: "J", Email: "j@example.com"}, Repos: []string{"http://127.0.0.1:3000/team/app.git"}}
+	if err := m.Create(b); err == nil || !strings.Contains(err.Error(), "127.0.0.1:3000 is this computer") {
+		t.Errorf("created: %v", err)
+	}
+	if _, err := os.Stat(m.Files("work").Root); err == nil {
+		t.Error("something was made")
+	}
+	b.RunsIn = Here // no wall, so it does reach it
+	if err := m.Fits(b); err != nil {
+		t.Error(err)
+	}
+	b.RunsIn, b.Repos = Sbx, nil
+	if err := m.Create(b); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Fits(b); err == nil {
+		t.Error("it fits twice")
+	}
+	own := b
+	own.Network = []string{"localhost:5432"}
+	if err := m.Save(own); err == nil {
+		t.Error("localhost was added")
+	}
+	if err := newHosts(own, own); err != nil {
+		t.Errorf("what was there already blocks a change: %v", err)
+	}
+}

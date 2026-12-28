@@ -6,7 +6,9 @@
    Loaded before app.js, whose helpers it uses only once it is called. With
    nothing but "default" none of this shows. */
 
-const buckets = { list: [], waking: new Map() };
+const buckets = { list: [], waking: new Map(), show: '' };
+// show is the bucket the page is narrowed to, '' for all of them.
+try { buckets.show = localStorage.getItem('fride-bucket') || ''; } catch { /* private window */ }
 
 function isBucket(node) { return !!node && node[0] === '@'; }
 function bucketOf(node) {
@@ -20,8 +22,17 @@ function awakeBuckets() { return otherBuckets().filter(b => b.state === 'awake')
 
 async function loadBuckets() {
   // A server without buckets (an older one behind a new page) has only itself.
+  // One that does not answer still has what it had.
   try { buckets.list = (await api.get('/api/buckets')).buckets || []; }
-  catch { buckets.list = []; }
+  catch (e) { if (e.status !== 404) return; buckets.list = []; }
+  // Its script comes after app.js, which may be asking already.
+  if (typeof renderBucketPick === 'function') renderBucketPick();
+}
+
+// inShownBucket: whether something at this address belongs on the page now.
+function inShownBucket(node) {
+  if (!buckets.show || !buckets.list.length) return true;
+  return isBucket(node) ? node.slice(1) === buckets.show : buckets.show === 'default' && isLocal(node);
 }
 
 // everywhere is every place that can be asked right now: here, the online
@@ -58,7 +69,7 @@ function bucketPill(b) {
   const p = el('span', 'pill bucket');
   p.appendChild(bucketDot(b));
   p.appendChild(document.createTextNode(b.label));
-  p.title = 'Bucket ' + b.label;
+  p.title = 'Bucket ' + b.label + (b.id === 'default' ? ': no wall around it' : b.isolated === false ? ': not isolated' : '');
   return p;
 }
 

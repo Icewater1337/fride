@@ -327,3 +327,50 @@ func exists(p string) bool {
 	_, err := os.Stat(p)
 	return err == nil
 }
+
+// The login of a direct GitLab sign-in is one that changes while tasks run,
+// and one glab has to be told the kind of: it is in a folder for glab, not in
+// the environment.
+func TestGlabGetsAnOAuthLogin(t *testing.T) {
+	dir := t.TempDir()
+	g := settings.GitIdentity{ID: "lab", Kind: settings.GitLab, Host: "gitlab.example.com:8443", OAuth: true}
+	if err := SetTokenFor(dir, g, "first"); err != nil {
+		t.Fatal(err)
+	}
+	conf := func() string {
+		d, _ := GlabConfigDir(dir, "lab")
+		b, err := os.ReadFile(filepath.Join(d, "config.yml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi, err := os.Stat(filepath.Join(d, "config.yml")); err != nil || fi.Mode().Perm() != 0o600 {
+			t.Errorf("%v %v", fi, err)
+		}
+		return string(b)
+	}
+	if c := conf(); !strings.Contains(c, "'gitlab.example.com:8443':") || !strings.Contains(c, "token: 'first'") || !strings.Contains(c, `is_oauth2: "true"`) {
+		t.Errorf("%s", c)
+	}
+	env := strings.Join(Env(g, "/fride", dir, "first"), "\n")
+	if strings.Contains(env, "first") || !strings.Contains(env, "GLAB_CONFIG_DIR=") || !strings.Contains(env, "GITLAB_TOKEN=\n") {
+		t.Errorf("%s", env)
+	}
+	if err := SetTokenFor(dir, g, "second"); err != nil {
+		t.Fatal(err)
+	}
+	if c := conf(); strings.Contains(c, "first") || !strings.Contains(c, "second") {
+		t.Errorf("after a renewal: %s", c)
+	}
+	// An access token goes the way it always did.
+	g.OAuth = false
+	if err := SetTokenFor(dir, g, "third"); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := GlabConfigDir(dir, "lab")
+	if _, err := os.Stat(d); err == nil {
+		t.Error("the old login's folder is still there")
+	}
+	if env := strings.Join(Env(g, "/fride", dir, "third"), "\n"); !strings.Contains(env, "GITLAB_TOKEN=third") || strings.Contains(env, "GLAB_CONFIG_DIR") {
+		t.Errorf("%s", env)
+	}
+}

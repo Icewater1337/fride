@@ -175,7 +175,7 @@ func testDroppedFinish(t *testing.T, stage string) {
 
 	moved := make(chan error, 1)
 	go func() {
-		_, err := src.moveTask(tk, "beta", false, false)
+		_, err := src.moveTask(tk, "beta", moveOptions{})
 		moved <- err
 	}()
 	select {

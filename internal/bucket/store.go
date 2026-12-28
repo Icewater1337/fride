@@ -95,9 +95,11 @@ func save(stateDir string, b Bucket) error {
 
 // loadState reads what the front remembers. A file that cannot be read is an
 // error and not an empty state: that would say the bucket never had a machine.
-func loadState(stateDir, id string) (State, error) {
+func loadState(stateDir, id string) (State, error) { return FilesOf(stateDir, id).loadState() }
+
+func (files Files) loadState() (State, error) {
 	var s State
-	f := FilesOf(stateDir, id).state()
+	f := files.state()
 	b, err := os.ReadFile(f)
 	if errors.Is(err, os.ErrNotExist) {
 		return s, nil
@@ -109,6 +111,15 @@ func loadState(stateDir, id string) (State, error) {
 		return State{}, fmt.Errorf("%s: %w", f, err)
 	}
 	return s, nil
+}
+
+// HasMachine is an error unless the bucket's virtual machine is this one.
+func HasMachine(stateDir, id, machine string) error {
+	st, err := loadState(stateDir, id)
+	if err == nil && (machine == "" || st.Sandbox != machine) {
+		err = fmt.Errorf("%s is not the virtual machine of %s", machine, id)
+	}
+	return err
 }
 
 func saveState(stateDir, id string, s State) error {

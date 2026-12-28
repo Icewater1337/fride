@@ -115,7 +115,10 @@ type Entry struct {
 	// Partial: the delete stopped part-way. The task is still there, and
 	// this entry keeps the uncommitted work of the repositories the delete
 	// did remove.
-	Partial     bool         `json:"partial,omitempty"`
+	Partial bool `json:"partial,omitempty"`
+	// MovedTo: the task was not deleted but moved into this bucket. The entry
+	// is the copy that stayed.
+	MovedTo     string       `json:"movedTo,omitempty"`
 	Repos       []Repo       `json:"repos"`
 	Root        []File       `json:"root,omitempty"`
 	Transcripts []Transcript `json:"transcripts,omitempty"`
@@ -279,6 +282,12 @@ func Save(cfg *config.Config, t *store.Task) (*Entry, error) {
 	}
 	done = true
 	return e, nil
+}
+
+// Moved notes that the entry is what a task left that went to another bucket.
+func (e *Entry) Moved(cfg *config.Config, to string) error {
+	e.MovedTo = to
+	return e.write(cfg)
 }
 
 func (e *Entry) write(cfg *config.Config) error {

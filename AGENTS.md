@@ -29,6 +29,7 @@ Layout:
 ```
 main.go                  CLI; every UI action is also a subcommand
 orch_cli.go, fleet_cli.go `fride orch …` / `fride fleet`, clients of the running server
+bucket_cli.go, bucket_new.go `fride bucket …`, clients of the running server; opening the buckets
 in_cli.go                `fride in …`: the inbox, a client of the running server
 serve_client.go          the HTTP client of the running server those commands share
 update_cli.go            `fride update`: install the latest GitHub release
@@ -47,6 +48,8 @@ internal/trash           deleted tasks, restorable for 30 days: save, restore, e
 internal/wip             uncommitted work as a commit without touching the worktree, and back
 internal/bucket          buckets: their settings and state on disk, the engine process per
                          bucket, the places one can run in: here.go, sbx*.go
+internal/signin          buckets' git logins: signing in through gh / glab or with a token,
+                         renewing; standin/ is a GitHub and a GitLab for tests
 internal/vault           buckets' secrets, encrypted on this computer, the key in the keychain
 internal/release         FrIDE's own binaries from a GitHub release, checked
 internal/companion       companion mode: pairing code and token, the signed webhook
@@ -77,7 +80,8 @@ internal/quality         what became of the tasks' changes after merge (reverts,
 internal/server          HTTP + WebSocket; remote.go is another FrIDE at an address (computer
                          or bucket), buckets.go the front of the buckets, engine.go an engine
 web/                     the UI, no build step (xterm.js, Chart.js vendored); review.js is the
-                         Review tab, panels.js the orchestrator's panels, panel-kit.js their bridge
+                         Review tab, panels.js the orchestrator's panels, panel-kit.js their bridge,
+                         buckets.js what a bucket is there, bucket-ui.js their page and dialogs
 docs/CONFIG.md           config.json reference
 docs/FLEET.md            fleet mode
 docs/INBOX.md            messages from outside: `fride in`, /api/inbox

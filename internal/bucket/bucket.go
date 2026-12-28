@@ -352,7 +352,7 @@ func NetworkRule(host string) (string, error) {
 	}
 	name, port, ok := strings.Cut(h, ":")
 	if ownAddress(name) {
-		return "", fmt.Errorf("network: %q is this computer; a bucket never reaches it", host)
+		return "", fmt.Errorf("%s is this computer; a bucket in a virtual machine never reaches it", host)
 	}
 	if !ok {
 		return h + ":443", nil

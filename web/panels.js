@@ -12,6 +12,7 @@
 
 const panelsUI = {
   list: [],
+  of: {},               // by a bucket's address: what it last answered
   confirmRisky: false,
   current: '',          // the panel shown in #panel, '' when none
   frames: [],           // {panel, frame, errorHost}; a frame's window is looked up when a message comes
@@ -58,8 +59,10 @@ function panelDoc(id, html) {
 
 // mountPanel draws a panel into host: a frame, and above it a bar that shows
 // the panel's error, if it throws, with a way to tell the orchestrator. node is
-// the address of the bucket it lives in, '' for this FrIDE's own.
-function mountPanel(host, id, html, cls, node = '') {
+// the address of the bucket it lives in, '' for this FrIDE's own: what it may
+// reach. Without one there is no panel, since any guess could be the wrong one.
+function mountPanel(host, id, html, cls, node) {
+  if (typeof node !== 'string') throw new Error('a panel needs to know whose it is');
   const errorHost = el('div', 'panel-err hidden');
   const frame = el('iframe', cls || 'panel-frame');
   frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox');
@@ -237,20 +240,41 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', sendPanelT
 
 /* the tabs in the top bar */
 
+// panelsOf is the panels of a bucket, or what they last were when it does not
+// answer in time. One question at a time: an engine that hangs must not use up
+// the connections the browser has for everything else.
+async function panelsOf(node) {
+  const of = panelsUI.of[node] ||= { list: [], asking: null };
+  of.asking ||= (async () => {
+    try {
+      const res = await fetch(addr(nodeBase(node) + '/panels'), { signal: AbortSignal.timeout(8000) });
+      if (res.ok) of.list = ((await res.json()).panels || []).map(p => ({ ...p, node }));
+    } catch { /* as it was */ }
+    of.asking = null;
+  })();
+  await Promise.race([of.asking, new Promise(r => setTimeout(r, 1500))]);
+  return of.list;
+}
+
 async function loadPanels() {
   let v;
   try { v = await api.get('/api/panels'); } catch { return; }
   panelsUI.confirmRisky = !!v.confirmRisky;
-  const before = JSON.stringify(panelsUI.list.map(p => [p.id, p.title, p.version, p.hidden]));
-  panelsUI.list = v.panels || [];
-  if (JSON.stringify(panelsUI.list.map(p => [p.id, p.title, p.version, p.hidden])) !== before) renderPanelNav();
+  // Each bucket's orchestrator has panels of its own, there while it is awake.
+  const lists = await Promise.all(awakeBuckets().map(b => panelsOf(bucketAt(b.id))));
+  const shape = () => JSON.stringify([buckets.show, panelsUI.list.map(p => [p.node, p.id, p.title, p.version, p.hidden])]);
+  panelsUI.list = (v.panels || []).map(p => ({ ...p, node: '' })).concat(lists.flat()).filter(p => inShownBucket(p.node));
+  if (shape() !== panelsUI.shape) { panelsUI.shape = shape(); renderPanelNav(); }
   // The panel on screen got a new version, or was removed: redraw or leave.
   if (panelsUI.current) {
-    const p = panelsUI.list.find(x => x.id === panelsUI.current);
+    const p = panelsUI.list.find(x => panelKey(x) === panelsUI.current);
     if (!p) { panelsUI.current = ''; unmountFrames($('#panel')); goBoard(); }
-    else if (p.version !== panelsUI.shownVersion) openPanel(p.id);
+    else if (p.version !== panelsUI.shownVersion) openPanel(p.id, p.node);
   }
 }
+
+// panelKey tells panels of the same name in two buckets apart.
+function panelKey(p) { return (p.node || '') + '/' + p.id; }
 
 function renderPanelNav() {
   const nav = $('#nav-panels');
@@ -258,13 +282,14 @@ function renderPanelNav() {
   const shown = panelsUI.list.filter(p => !p.hidden);
   const hidden = panelsUI.list.filter(p => p.hidden);
   for (const p of shown) {
-    const b = el('button', 'navbtn panelbtn' + (p.id === panelsUI.current ? ' active' : ''));
+    const b = el('button', 'navbtn panelbtn' + (panelKey(p) === panelsUI.current ? ' active' : ''));
     b.dataset.panel = p.id;
     b.title = p.summary || p.title;
     b.appendChild(icon('sparkle'));
+    if (p.node) { b.appendChild(bucketDot(bucketOf(p.node))); b.title += ' — ' + placeName(p.node); }
     b.appendChild(el('span', 'lbl', p.title));
     if (p.error) b.appendChild(el('span', 'panel-dot', ''));
-    b.addEventListener('click', () => openPanel(p.id));
+    b.addEventListener('click', () => openPanel(p.id, p.node));
     nav.appendChild(b);
   }
   if (hidden.length) {
@@ -272,40 +297,42 @@ function renderPanelNav() {
     more.title = 'Hidden panels';
     more.addEventListener('click', () => showMenu(more, {
       title: 'Hidden panels',
-      items: hidden.map(p => ({ label: p.title, detail: p.summary, icon: 'sparkle',
-        onSelect: async () => { await api.put(`/api/panels/${p.id}/hidden`, { hidden: false }); await loadPanels(); openPanel(p.id); } })),
+      items: hidden.map(p => ({ label: p.title, detail: p.summary, icon: 'sparkle', dot: p.node ? bucketOf(p.node) : null,
+        onSelect: async () => { await api.put(panelAt(p.id, p.node, '/hidden'), { hidden: false }); await loadPanels(); openPanel(p.id, p.node); } })),
     }));
     nav.appendChild(more);
   }
 }
 
-async function openPanel(id) {
+function panelAt(id, node, rest = '') { return nodeBase(node) + '/panels/' + encodeURIComponent(id) + rest; }
+
+async function openPanel(id, node = '') {
   let p;
-  try { p = await api.get('/api/panels/' + encodeURIComponent(id)); }
+  try { p = await api.get(panelAt(id, node)); }
   catch (e) { toast(e.message); return; }
   leaveTask(); stopOrch();
-  panelsUI.current = id;
+  panelsUI.current = panelKey({ id, node });
   panelsUI.shownVersion = p.version;
   showView('panel');
   $('#panel-title').textContent = p.title;
-  $('#panel-meta').textContent = `v${p.version}` + (p.note ? ' · ' + p.note : '') +
+  $('#panel-meta').textContent = (node ? placeName(node) + ' · ' : '') + `v${p.version}` + (p.note ? ' · ' + p.note : '') +
     (p.updated ? ' · ' + new Date(p.updated).toLocaleString() : '');
   const host = $('#panel-host');
   unmountFrames(host);
   host.innerHTML = '';
-  const frame = mountPanel(host, id, p.html);
+  const frame = mountPanel(host, id, p.html, '', node);
   if (p.error) showPanelError(panelsUI.frames.find(f => f.frame === frame), p.error);
   $('#panel-menu').onclick = () => showMenu($('#panel-menu'), {
     title: p.title,
     items: [
-      { label: 'Reload', icon: 'refresh', onSelect: () => openPanel(id) },
+      { label: 'Reload', icon: 'refresh', onSelect: () => openPanel(id, node) },
       { label: 'Hide this tab', detail: 'The orchestrator keeps it, and will not reopen it unasked.', icon: 'x',
-        onSelect: async () => { await api.put(`/api/panels/${id}/hidden`, { hidden: true }); panelsUI.current = ''; unmountFrames(host); await loadPanels(); goBoard(); } },
+        onSelect: async () => { await api.put(panelAt(id, node, '/hidden'), { hidden: true }); panelsUI.current = ''; unmountFrames(host); await loadPanels(); goBoard(); } },
       ...(p.history || []).map(v => ({ label: `Restore v${v.version}`, detail: v.note || '', icon: 'history',
-        onSelect: async () => { try { await api.post(`/api/panels/${id}/restore`, { version: v.version }); await loadPanels(); } catch (e) { toast(e.message); } } })),
+        onSelect: async () => { try { await api.post(panelAt(id, node, '/restore'), { version: v.version }); await loadPanels(); } catch (e) { toast(e.message); } } })),
       { label: 'Delete', icon: 'trash', onSelect: async () => {
         if (!await ask({ title: `Delete the panel “${p.title}”?`, body: 'Its source, versions and state go.', ok: 'Delete', danger: true })) return;
-        await fetch('/api/panels/' + encodeURIComponent(id), { method: 'DELETE' });
+        await fetch(addr(panelAt(id, node)), { method: 'DELETE' });
         panelsUI.current = ''; unmountFrames(host); await loadPanels(); goBoard();
       } },
     ],

@@ -77,7 +77,7 @@ func fakeSbx(t *testing.T) *fake {
 		t.Fatal(err)
 	}
 	f.p = &SbxPlace{Bin: bin, Engine: func(context.Context, io.Writer) (string, error) { return engine, nil },
-		Token: func(b, l string) string { return "/bin/token " + b + " " + l }}
+		Token: func(b, l, m string) string { return "/bin/token " + b + " " + l + " " + m }}
 	f.set(func(s *sbxState) {
 		s.Version = "v0.50.0"
 		s.Diagnose = map[string]string{"Daemon": "pass", "Authentication": "pass"}
@@ -331,7 +331,7 @@ func TestSandboxOfABucket(t *testing.T) {
 	if h.Listen != "0.0.0.0:7788" || h.Repos != sbxRepos || h.Workspaces != sbxWorkspaces {
 		t.Errorf("the engine is told %+v", h)
 	}
-	if s := box.Secrets[h.Tokens["gh"]]; len(box.Secrets) != 1 || s.Command != "/bin/token work gh" || strings.Join(s.Hosts, " ") != "api.github.com github.com uploads.github.com" {
+	if s := box.Secrets[h.Tokens["gh"]]; len(box.Secrets) != 1 || s.Command != "/bin/token work gh "+name || strings.Join(s.Hosts, " ") != "api.github.com github.com uploads.github.com" {
 		t.Errorf("logins of the sandbox: %+v", box.Secrets)
 	}
 	if env, _ := os.ReadFile(filepath.Join(f.dir, "env")); strings.Contains(string(env), "the-computers-own") {
@@ -733,8 +733,11 @@ func TestAMachineIsNobodyElses(t *testing.T) {
 	if err := m.Create(sbxBucket("work")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Start(context.Background(), "work"); err == nil || !strings.Contains(err.Error(), "did not make") {
-		t.Errorf("with another one's machine: %v", err)
+	if _, err := m.Start(context.Background(), "work"); err != nil {
+		t.Fatal(err)
+	}
+	if b := f.state().Boxes; len(b) != 2 || b[sandboxName(m.Files("work"), "work")].Engine != "" {
+		t.Errorf("with another one's machine there: %v", b)
 	}
 	if err := m.Discard("work"); err != nil || len(f.state().Boxes) != 1 {
 		t.Errorf("discarded: %v, machines left: %d", err, len(f.state().Boxes))
@@ -811,5 +814,80 @@ func TestSbxThatHangs(t *testing.T) {
 	start := time.Now()
 	if err := f.p.Check(ctx); err == nil || time.Since(start) > 10*time.Second {
 		t.Errorf("%v after %s", err, time.Since(start))
+	}
+}
+
+// A machine's name belongs to one bucket for as long as that one could be
+// taken back, whether its machine was made or not: the end of its time in the
+// trash deletes the machine of that name.
+func TestADeletedBucketNeverTakesALiveMachine(t *testing.T) {
+	f := fakeSbx(t)
+	m, dir := manage(t, f, nil)
+	ctx := context.Background()
+	work := func() {
+		t.Helper()
+		if err := m.Create(sbxBucket("work")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	work()
+	f.set(func(s *sbxState) { s.Fail = "create" })
+	if _, err := m.Start(ctx, "work"); err == nil {
+		t.Fatal("started")
+	}
+	f.set(func(s *sbxState) { s.Fail = "" })
+	old, _ := loadState(dir, "work")
+	d, err := m.Delete("work", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	work()
+	if _, err := m.Start(ctx, "work"); err != nil {
+		t.Fatal(err)
+	}
+	live, _ := loadState(dir, "work")
+	if old.Sandbox == "" || live.Sandbox == old.Sandbox {
+		t.Errorf("both have the machine %q", live.Sandbox)
+	}
+	if HasMachine(dir, "work", live.Sandbox) != nil || HasMachine(dir, "work", old.Sandbox) == nil || HasMachine(dir, "work", "") == nil {
+		t.Error("the logins go to another machine than the bucket's")
+	}
+	// However they came to have the same one, a live bucket keeps its own.
+	trashed := Files{filepath.Join(m.trash(), d.Entry)}
+	if err := os.WriteFile(trashed.state(), []byte(`{"sandbox":"`+live.Sandbox+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.Expire(time.Now().Add(Keep + time.Hour))
+	if f.state().Boxes[live.Sandbox] == nil {
+		t.Error("the end of the old bucket took the new one's machine")
+	}
+	if len(m.DeletedBuckets()) != 0 {
+		t.Error("the old one is still there")
+	}
+}
+
+// Deleted while its settings could not be read, a bucket still takes its
+// machine along in the end.
+func TestPurgeFindsTheMachineWithoutSettings(t *testing.T) {
+	f := fakeSbx(t)
+	m, _ := manage(t, f, nil)
+	if err := m.Create(sbxBucket("work")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Start(context.Background(), "work"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(m.Files("work").Settings(), []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d, err := m.Delete("work", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Purge(d.Entry); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(f.state().Boxes); n != 0 {
+		t.Errorf("%d machines are left behind", n)
 	}
 }

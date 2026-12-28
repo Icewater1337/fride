@@ -150,6 +150,11 @@ func (s *Server) Routes() *http.ServeMux {
 	if s.buckets != nil {
 		mux.HandleFunc("/api/buckets", s.handleBuckets)
 		mux.HandleFunc("/api/buckets/", s.handleBuckets)
+		mux.HandleFunc("/api/deleted-buckets", s.handleDeletedBuckets)
+		mux.HandleFunc("/api/deleted-buckets/", s.handleDeletedBuckets)
+		mux.HandleFunc("/api/places", s.handlePlaces)
+		mux.HandleFunc("/api/signin", s.handleSignIn)
+		mux.HandleFunc("/api/signin/", s.handleSignIn)
 	}
 	if s.companion != nil {
 		// Like the inbox, never on the fleet listener: only here, on loopback.
@@ -954,19 +959,31 @@ func (s *Server) handleTask(w http.ResponseWriter, r *http.Request) {
 
 	case action == "move" && r.Method == http.MethodPost:
 		var req struct {
-			To         string `json:"to"`
-			StartAgent bool   `json:"startAgent"`
-			StartStack bool   `json:"startStack"`
+			To string `json:"to"`
+			moveOptions
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeErr(w, 400, err)
 			return
 		}
-		if err := panelReach(r, req.To); err != nil {
+		if err := mayReach(r, req.To); err != nil {
 			writeErr(w, http.StatusForbidden, err)
 			return
 		}
-		res, err := s.moveTask(t, req.To, req.StartAgent, req.StartStack)
+		if req.Check {
+			look, err := s.lookMove(t, req.To)
+			if err != nil {
+				writeErr(w, 400, err)
+				return
+			}
+			writeJSON(w, 200, look)
+			return
+		}
+		res, err := s.moveTask(t, req.To, req.moveOptions)
+		if errors.As(err, new(noCopyError)) { // moving without one is asked apart
+			writeJSON(w, 409, map[string]any{"error": err.Error(), "noCopy": true})
+			return
+		}
 		if err != nil {
 			writeErr(w, 400, err)
 			return

@@ -47,6 +47,8 @@ type View struct {
 	Error string `json:"error,omitempty"`
 	// Isolated is false where the bucket only sorts (Here).
 	Isolated bool `json:"isolated"`
+	// Gone: its virtual machine is not there any more (Renew).
+	Gone bool `json:"gone,omitempty"`
 }
 
 // Manager keeps the buckets of one FrIDE folder and runs their engines.
@@ -180,7 +182,7 @@ func (m *Manager) List() []View {
 			m.mu.Lock()
 			v.State = s.state
 			if s.err != nil {
-				v.Error = s.err.Error()
+				v.Error, v.Gone = s.err.Error(), errors.Is(s.err, ErrGone)
 			}
 			m.mu.Unlock()
 		}
@@ -208,12 +210,20 @@ func (m *Manager) Save(b Bucket) error {
 	if b.ID != Default && b.RunsIn != old.RunsIn {
 		return errors.New("runs_in cannot be changed: the bucket's files are where it runs")
 	}
+	if b.Walled() && b.MemoryMB != old.MemoryMB {
+		if st, err := loadState(m.stateDir, b.ID); err != nil || st.Sandbox != "" {
+			return errors.New("memory_mb cannot be changed: it is set when the virtual machine is made")
+		}
+	}
+	if err := newHosts(b, old); err != nil {
+		return err
+	}
 	b.Created = old.Created
 	return save(m.stateDir, b)
 }
 
-// Create adds a bucket. Nothing of it runs yet.
-func (m *Manager) Create(b Bucket) error {
+// Fits says why a bucket could not be created, without creating it.
+func (m *Manager) Fits(b Bucket) error {
 	if !m.Owner() {
 		return ErrNotOwner
 	}
@@ -225,6 +235,20 @@ func (m *Manager) Create(b Bucket) error {
 	}
 	if m.places[b.RunsIn] == nil {
 		return fmt.Errorf("this FrIDE cannot run a bucket in %q", b.RunsIn)
+	}
+	if err := newHosts(b, Bucket{}); err != nil {
+		return err
+	}
+	if _, err := os.Lstat(m.Files(b.ID).Root); err == nil {
+		return fmt.Errorf("there is a bucket %q already", b.ID)
+	}
+	return nil
+}
+
+// Create adds a bucket. Nothing of it runs yet.
+func (m *Manager) Create(b Bucket) error {
+	if err := m.Fits(b); err != nil {
+		return err
 	}
 	s := m.slot(b.ID)
 	s.op.Lock()
@@ -244,12 +268,12 @@ func (m *Manager) Create(b Bucket) error {
 // Discard takes back a bucket that was just created and holds nothing yet:
 // its creation was cancelled or failed.
 func (m *Manager) Discard(id string) error {
-	return m.remove(id, func(f Files) error { return os.RemoveAll(f.Root) })
+	return m.remove(id, true, func(f Files) error { return os.RemoveAll(f.Root) })
 }
 
-// remove ends a bucket's engine, clears its place and lets drop deal with
-// its folder.
-func (m *Manager) remove(id string, drop func(Files) error) error {
+// remove ends a bucket's engine, clears its place if asked to, and lets drop
+// deal with its folder.
+func (m *Manager) remove(id string, clear bool, drop func(Files) error) error {
 	if id == Default {
 		return errors.New("the bucket default cannot be deleted")
 	}
@@ -268,9 +292,19 @@ func (m *Manager) remove(id string, drop func(Files) error) error {
 	if err != nil {
 		return err // it may name a machine that would be left behind
 	}
-	if p := m.places[b.RunsIn]; p != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	p := m.places[b.RunsIn]
+	if h, ok := p.(interface {
+		Halt(context.Context, Launch) error
+	}); ok && !clear {
+		// Not worth stopping for: without an engine it sleeps soon anyway,
+		// and its logins are gone.
+		if err := h.Halt(ctx, Launch{Bucket: b, Files: m.Files(id), State: &st}); err != nil {
+			log.Printf("bucket %s: stopping its virtual machine: %v", id, err)
+		}
+	}
+	if p != nil && clear {
 		if err := p.Remove(ctx, Launch{Bucket: b, Files: m.Files(id), State: &st}); err != nil {
 			return err
 		}
@@ -417,6 +451,15 @@ func (m *Manager) start(id string) (e *Engine, err error) {
 	log.Printf("bucket %s: awake", id)
 	go m.watch(s, e, out)
 	return e, nil
+}
+
+// Check says what is missing on this computer for a bucket to run in a place.
+func (m *Manager) Check(ctx context.Context, place string) error {
+	p := m.places[place]
+	if p == nil {
+		return fmt.Errorf("this FrIDE cannot run a bucket in %q", place)
+	}
+	return p.Check(ctx)
 }
 
 // run starts the engine of b with the settings and logins of now.

@@ -36,6 +36,7 @@ type trashView struct {
 	Deleted time.Time       `json:"deleted"`
 	Expires time.Time       `json:"expires"`
 	Partial bool            `json:"partial,omitempty"`
+	MovedTo string          `json:"movedTo,omitempty"`
 	Repos   []trashRepoView `json:"repos"`
 	Files   int             `json:"files"`
 	Convos  int             `json:"conversations"`
@@ -65,7 +66,7 @@ func (s *Server) handleTrash(w http.ResponseWriter, r *http.Request) {
 		out := []trashView{}
 		for _, e := range entries {
 			v := trashView{ID: e.ID, Slug: e.Task.Slug, Name: e.Task.Name, Deleted: e.Deleted,
-				Expires: e.Expires(), Partial: e.Partial, Files: len(e.Root), Convos: len(e.Transcripts),
+				Expires: e.Expires(), Partial: e.Partial, MovedTo: e.MovedTo, Files: len(e.Root), Convos: len(e.Transcripts),
 				Repos: []trashRepoView{}}
 			for _, rp := range e.Repos {
 				v.Repos = append(v.Repos, trashRepoView{Name: rp.Name, Branch: rp.Branch, Uncommitted: rp.WIP != ""})
