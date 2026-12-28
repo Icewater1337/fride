@@ -469,7 +469,11 @@ func cmdServe(cfg *config.Config, st *store.Store, args []string) {
 	// the fleet is left properly: an ephemeral node logs out, so it disappears
 	// from the tailnet at once.
 	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	signal.Notify(sig, syscall.SIGTERM)
+	// A shell starts `fride serve &` with Ctrl-C ignored, which is to stay so.
+	if !signal.Ignored(os.Interrupt) {
+		signal.Notify(sig, os.Interrupt)
+	}
 	go func() {
 		got := <-sig
 		srv.StopBuckets()
@@ -480,6 +484,8 @@ func cmdServe(cfg *config.Config, st *store.Store, args []string) {
 		// Ends the way it would have without this handler.
 		signal.Reset(got)
 		_ = syscall.Kill(os.Getpid(), got.(syscall.Signal))
+		time.Sleep(time.Second) // the signal is on its way
+		os.Exit(128 + int(got.(syscall.Signal)))
 	}()
 	check(srv.Listen(port))
 }

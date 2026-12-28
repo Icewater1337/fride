@@ -5,10 +5,12 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -218,5 +220,55 @@ func TestBrokenSettingsAreShown(t *testing.T) {
 	}
 	if err := m.Create(work()); err == nil {
 		t.Error("created over it")
+	}
+}
+
+// An engine that does not answer cannot keep its bucket from being stopped,
+// and what hangs on it is told, however it ends.
+func TestStoppingAnEngineThatHangs(t *testing.T) {
+	defer func(d time.Duration) { stopFor = d }(stopFor)
+	stopFor = 50 * time.Millisecond
+	m, p, _ := open(t)
+	m.AskStop = func(ctx context.Context, _ *Engine) error { <-ctx.Done(); return ctx.Err() }
+	ended := make(chan string, 2)
+	m.Ended = func(id string) { ended <- id }
+	if err := m.Create(work()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Start(context.Background(), "work"); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now()
+	if err := m.Stop("work"); err != nil || time.Since(at) > 5*time.Second {
+		t.Errorf("stopped after %s: %v", time.Since(at), err)
+	}
+	if id := <-ended; id != "work" {
+		t.Errorf("%q ended", id)
+	}
+	if _, err := m.Start(context.Background(), "work"); err != nil {
+		t.Fatal(err)
+	}
+	p.last.Kill()
+	<-ended
+	if len(ended) != 0 {
+		t.Error("told twice")
+	}
+}
+
+// A child of the engine that keeps its output open does not keep the engine
+// from being over.
+func TestAnEndedEngineIsOver(t *testing.T) {
+	cmd := exec.Command("/bin/sh", "-c", `read l; echo '{"proto":1,"addr":"127.0.0.1:1"}'; sleep 60 & read l; exit 0`)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	p, err := launch(context.Background(), cmd, Hello{}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }()
+	p.Release()
+	select {
+	case <-p.Done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("still waiting for the child of an engine that has ended")
 	}
 }

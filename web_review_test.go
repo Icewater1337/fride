@@ -126,3 +126,29 @@ const answer = async (url, v) => {
 		t.Fatalf("%v\n%s", err, out)
 	}
 }
+
+// An id from a bucket becomes part of an address, and the browser resolves
+// "..": one with steps upwards would reach another bucket's tasks.
+func TestAddressesThatLeadElsewhereAreRefused(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	script := `
+const assert = require('assert');
+const src = require('fs').readFileSync('web/app.js', 'utf8');
+const i = src.indexOf('function addr(u)');
+const addr = eval('(' + src.slice(i, src.indexOf('\n}\n', i) + 2) + ')');
+const base = '/api/node/@work/tasks/a/terminals/';
+for (const id of ['../../../../../tasks/victim?force=1', '..', '.', '%2e%2E/x', '.%2e', 'a/../../b', '..\\..\\x', '.\t./x', 'a\n']) {
+  assert.throws(() => addr(base + id), /leads elsewhere/, id);
+}
+for (const ok of ['x-1', 'a..b', '...', encodeURIComponent('../../x'), 'x?q=../..', 'ümlaut x']) {
+  const u = new URL(addr(base + ok), 'http://127.0.0.1');
+  assert.ok(u.pathname.startsWith(base), u.pathname);
+}
+`
+	if out, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}

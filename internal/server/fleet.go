@@ -256,7 +256,7 @@ func (s *Server) handleFleetTasks(w http.ResponseWriter, r *http.Request) {
 		v := s.view(t, false)
 		m := toMap(v)
 		m["node"], m["nodeSelf"] = self, true
-		if s.buckets != nil {
+		if s.hasBuckets() {
 			m["bucket"] = bucket.Default
 		}
 		out = append(out, m)
@@ -323,8 +323,11 @@ func (s *Server) handleNodeProxy(w http.ResponseWriter, r *http.Request) {
 
 // remoteErrStatus is how an address that cannot be reached is answered.
 func remoteErrStatus(err error) int {
-	if errors.Is(err, errAsleep) {
+	switch {
+	case errors.Is(err, errAsleep):
 		return http.StatusConflict
+	case errors.Is(err, errNoFleet):
+		return http.StatusBadRequest
 	}
 	return http.StatusBadGateway
 }
@@ -357,9 +360,16 @@ func (s *Server) mirrored() []fleet.Mirror {
 	return out
 }
 
+// maxMirrored is how many ports of one task are mirrored at most.
+const maxMirrored = 64
+
 // handleMirror opens (POST) or closes (DELETE) the running stack of another
 // computer or a bucket on this computer's localhost, port for port.
 func (s *Server) handleMirror(w http.ResponseWriter, r *http.Request) {
+	if s.fleet == nil && !s.hasBuckets() {
+		writeErr(w, 400, errNoFleet)
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		writeJSON(w, 200, s.mirrored())
@@ -388,7 +398,9 @@ func (s *Server) handleMirror(w http.ResponseWriter, r *http.Request) {
 		}
 		var ports []int
 		for _, sv := range st.Services {
-			if sv.Own && sv.Running && sv.Port > 0 {
+			// The ports are the other side's word. The low ones are never a
+			// stack's, and a stack has not hundreds.
+			if sv.Own && sv.Running && sv.Port >= 1024 && sv.Port <= 65535 && len(ports) < maxMirrored {
 				ports = append(ports, sv.Port)
 			}
 		}
@@ -450,7 +462,7 @@ func (s *Server) peerSlots() map[int]string {
 func (s *Server) slotsElsewhere() map[int]string {
 	m := map[int]string{}
 	maps.Copy(m, s.peerSlots())
-	maps.Copy(m, s.bucketSlots())
+	s.addBucketSlots(m, "")
 	if s.engine != nil { // as the front last said
 		s.engine.mu.Lock()
 		maps.Copy(m, s.engine.busy)
@@ -466,6 +478,20 @@ func (s *Server) slotTaken(k int) bool {
 
 func (s *Server) handleFleetSlots(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, s.slotsElsewhere())
+}
+
+// progress calls on with every write that got through.
+type progress struct {
+	io.Writer
+	on func()
+}
+
+func (p progress) Write(b []byte) (int, error) {
+	n, err := p.Writer.Write(b)
+	if err == nil {
+		p.on()
+	}
+	return n, err
 }
 
 // ---------------------------------------------------------------- moving a task
@@ -517,10 +543,19 @@ func (s *Server) moveTask(t *store.Task, to string, startAgent, startStack bool)
 			return nil, err
 		}
 	}
+	// However long the archive takes, it has to get on: a target that stops
+	// reading, or never answers, would hold the task here forever.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stuck := time.AfterFunc(abortWait, cancel)
+	defer stuck.Stop()
 	pr, pw := io.Pipe()
-	go func() { pw.CloseWithError(move.WriteArchive(pw, s.cfg, m, have)) }()
-	req, err := p.request(context.Background(), "POST", "/fleet/import/prepare", pr)
+	go func() {
+		pw.CloseWithError(move.WriteArchive(progress{pw, func() { stuck.Reset(abortWait) }}, s.cfg, m, have))
+	}()
+	req, err := p.request(ctx, "POST", "/fleet/import/prepare", pr)
 	if err != nil {
+		pr.CloseWithError(err)
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/gzip")
@@ -529,7 +564,7 @@ func (s *Server) moveTask(t *store.Task, to string, startAgent, startStack bool)
 		pr.CloseWithError(err)
 		return nil, fmt.Errorf("sending the task to %s: %w", to, err)
 	}
-	err = decodeResponse(to, resp, nil)
+	err = p.decode(resp, nil)
 	resp.Body.Close()
 	if err != nil {
 		return nil, err
@@ -550,9 +585,14 @@ func (s *Server) moveTask(t *store.Task, to string, startAgent, startStack bool)
 	var fin struct {
 		Notes []string `json:"notes"`
 	}
-	// Finish starts the agent and maybe the stack: no 8 s ceiling.
+	// Finish starts the agent and maybe the stack: no 8 s ceiling. An engine
+	// gets some, as it is not trusted to answer at all.
 	var notes []string
-	if err := p.callWith(p.stream, "POST", "/fleet/import/finish",
+	finish := p.stream
+	if p.bucket != "" {
+		finish = p.patient
+	}
+	if err := p.callWith(finish, "POST", "/fleet/import/finish",
 		map[string]any{"slug": t.Slug, "startAgent": startAgent, "startStack": startStack}, &fin); err != nil {
 		// The answer may have been lost after the target registered the task.
 		// Then it is there, and restoring here would leave it on both computers.

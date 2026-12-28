@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -49,6 +50,8 @@ type remote struct {
 	patient *http.Client // aborts, which may have to wait out a finish
 }
 
+var errNoFleet = errors.New("this computer is not part of a fleet")
+
 // isSelf reports whether an address is this server itself.
 func (s *Server) isSelf(at string) bool {
 	return at == "" || at == "_self" || at == "@"+bucket.Default || at == s.selfName()
@@ -60,7 +63,7 @@ func (s *Server) remote(at string) (remote, error) {
 	switch {
 	case !inBucket:
 		if s.fleet == nil {
-			return remote{}, fmt.Errorf("this computer is not part of a fleet")
+			return remote{}, errNoFleet
 		}
 		p, err := s.fleet.peer(node)
 		if err != nil {
@@ -99,6 +102,10 @@ func (r remote) call(method, path string, in, out any) error {
 
 // callWith is call with a client of the caller's choosing (stream has no timeout).
 func (r remote) callWith(c *http.Client, method, path string, in, out any) error {
+	return r.callCtx(context.Background(), c, method, path, in, out)
+}
+
+func (r remote) callCtx(ctx context.Context, c *http.Client, method, path string, in, out any) error {
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
@@ -107,7 +114,7 @@ func (r remote) callWith(c *http.Client, method, path string, in, out any) error
 		}
 		body = bytes.NewReader(b)
 	}
-	req, err := r.request(context.Background(), method, path, body)
+	req, err := r.request(ctx, method, path, body)
 	if err != nil {
 		return err
 	}
@@ -119,6 +126,11 @@ func (r remote) callWith(c *http.Client, method, path string, in, out any) error
 		return fmt.Errorf("%s: %w", r.name, err)
 	}
 	defer resp.Body.Close()
+	return r.decode(resp, out)
+}
+
+// decode reads an answer of the remote, an engine's only up to a limit.
+func (r remote) decode(resp *http.Response, out any) error {
 	if r.bucket != "" {
 		resp.Body = io.NopCloser(io.LimitReader(resp.Body, maxEngineAnswer))
 	}
@@ -127,7 +139,7 @@ func (r remote) callWith(c *http.Client, method, path string, in, out any) error
 
 // maxEngineAnswer bounds what this server reads into its own memory of an
 // engine's answer. A proxied answer is passed on without being held.
-const maxEngineAnswer = 32 << 20
+const maxEngineAnswer = 8 << 20
 
 // abortImport asks the target to drop an incoming task. The target answers once
 // a finish running for the slug is done, which can outlast r.client, and the
@@ -238,6 +250,10 @@ func cleanRest(rest string) error {
 	return nil
 }
 
+// maxTermMessage bounds one message of an engine's terminal, for the browser's
+// sake.
+const maxTermMessage = 64 << 20
+
 // relayTerm connects the browser to a terminal of the remote. The caller,
 // handleTermWS, has checked the browser's Origin and Host. typed is called
 // for every message of the browser.
@@ -263,7 +279,12 @@ func (r remote) relayTerm(w http.ResponseWriter, req *http.Request, typed func()
 		http.Error(w, r.name+": "+err.Error(), 502)
 		return
 	}
-	far.SetReadLimit(-1) // the other side's scrollback comes as one message
+	// The other side's scrollback comes as one message. It is passed on piece
+	// by piece, never held here whole: an engine could send one without end.
+	far.SetReadLimit(-1)
+	if r.bucket != "" {
+		far.SetReadLimit(maxTermMessage)
+	}
 	// One side going away ends the relay; closing with a handshake tells the
 	// other, and so also ends the relay goroutine still reading it.
 	defer far.Close(websocket.StatusNormalClosure, "")
@@ -276,12 +297,19 @@ func (r remote) relayTerm(w http.ResponseWriter, req *http.Request, typed func()
 	relay := func(from, to *websocket.Conn, seen func()) {
 		defer func() { done <- struct{}{} }()
 		for {
-			t, msg, err := from.Read(ctx)
+			t, msg, err := from.Reader(ctx)
 			if err != nil {
 				return
 			}
 			seen()
-			if err := to.Write(ctx, t, msg); err != nil {
+			out, err := to.Writer(ctx, t)
+			if err != nil {
+				return
+			}
+			if _, err := io.Copy(out, msg); err != nil {
+				return
+			}
+			if err := out.Close(); err != nil {
 				return
 			}
 		}

@@ -1,15 +1,20 @@
 package server
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Icewater1337/fride/internal/bucket"
 	"github.com/Icewater1337/fride/internal/config"
+	"github.com/Icewater1337/fride/internal/settings"
 	"github.com/Icewater1337/fride/internal/store"
 )
 
@@ -93,24 +98,183 @@ func TestPatchedReplacesWholeFields(t *testing.T) {
 	}
 }
 
-// The board of a bucket that sleeps comes from a file an engine's answers were
-// written to, so it is checked like an answer.
-func TestTheBoardOfASleepingBucket(t *testing.T) {
+// front is a server with the buckets named, which run in place.
+func front(t *testing.T, place bucket.Place, names ...string) *Server {
+	t.Helper()
 	home := t.TempDir()
 	st, err := store.New(home, filepath.Join(home, "ws"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{cfg: &config.Config{StateDir: home}, st: st}
-	m, err := bucket.Open(home, map[string]bucket.Place{bucket.Here: bucket.HerePlace{}})
+	s := &Server{st: st, cfg: &config.Config{StateDir: home, Registry: filepath.Join(home, "instances.json"),
+		Settings: &settings.Settings{MaxSlots: 4}}}
+	m, err := bucket.Open(home, map[string]bucket.Place{bucket.Here: place, bucket.Sbx: place})
 	if err != nil {
 		t.Fatal(err)
 	}
 	s.EnableBuckets(m)
-	defer s.StopBuckets()
-	if err := m.Create(bucket.Bucket{ID: "work", RunsIn: bucket.Here, Commit: bucket.Person{Name: "Jane", Email: "jane@example.com"}}); err != nil {
+	t.Cleanup(s.StopBuckets)
+	for _, n := range names {
+		id, in, _ := strings.Cut(n, ":")
+		if in == "" {
+			in = bucket.Sbx
+		}
+		if err := m.Create(bucket.Bucket{ID: id, RunsIn: in, Commit: bucket.Person{Name: "Jane", Email: "jane@example.com"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return s
+}
+
+// webEngines are engines that answer as the test says, by bucket.
+type webEngines map[string]http.HandlerFunc
+
+func (webEngines) Check(context.Context) error                 { return nil }
+func (webEngines) Remove(context.Context, bucket.Launch) error { return nil }
+func (e webEngines) Start(_ context.Context, o bucket.Launch) (*bucket.Process, error) {
+	srv := httptest.NewServer(e[o.Bucket.ID])
+	return bucket.Attach(strings.TrimPrefix(srv.URL, "http://"), srv.CloseClientConnections), nil
+}
+
+func claiming(slots ...int) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/engine/sync" {
+			fmt.Fprint(w, "[]")
+			return
+		}
+		var info struct {
+			Slots []map[string]any `json:"slots"`
+		}
+		for _, k := range slots {
+			info.Slots = append(info.Slots, map[string]any{"k": k, "name": fmt.Sprint("t", k)})
+		}
+		_ = json.NewEncoder(w).Encode(info)
+	}
+}
+
+func start(t *testing.T, s *Server, id string) {
+	t.Helper()
+	if _, err := s.buckets.m.Start(context.Background(), id); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// Whatever a walled bucket claims, there is a slot for everybody else; what it
+// claims in good faith is kept free for its mirrors.
+func TestSlotsThatBucketsClaim(t *testing.T) {
+	s := front(t, webEngines{"work": claiming(2, 3), "bad": claiming(-1, 0, 1, 2, 3, 4, 5, 99), "sorted": claiming(1, 7)},
+		"work", "bad", "sorted:here")
+	start(t, s, "work")
+	if got := s.slotsElsewhere(); len(got) != 2 || got[2] != "@work/t2" || got[3] != "@work/t3" {
+		t.Errorf("work holds 2 and 3: %v", got)
+	}
+	start(t, s, "bad")
+	if got := s.slotsElsewhere(); len(got) != 0 {
+		t.Errorf("all slots claimed by walled buckets still block: %v", got)
+	}
+	start(t, s, "sorted") // it uses this computer's ports, so its slot is really taken
+	if got := s.slotsElsewhere(); len(got) != 1 || got[1] != "@sorted/t1" {
+		t.Errorf("beside a bucket that runs here: %v", got)
+	}
+}
+
+// One bucket must not learn the names of another's tasks.
+func TestABucketLearnsNoNames(t *testing.T) {
+	told := make(chan string, 9)
+	s := front(t, webEngines{"private": claiming(1), "work": func(w http.ResponseWriter, r *http.Request) {
+		b := make([]byte, 4096)
+		n, _ := r.Body.Read(b)
+		told <- string(b[:n])
+		fmt.Fprint(w, "{}")
+	}}, "private", "work")
+	start(t, s, "private")
+	start(t, s, "work")
+	if got := <-told; !strings.Contains(got, `"1":`) || strings.Contains(got, "t1") || strings.Contains(got, "private") {
+		t.Errorf("work is told %s", got)
+	}
+}
+
+// The UI draws all buckets' tasks in one go, so what is no task does not get
+// that far, and an engine that hangs holds nobody up.
+func TestBoardsOfBadEngines(t *testing.T) {
+	hang := make(chan struct{})
+	defer close(hang)
+	good := `{"slug":"ok","name":"Ok","status":"open","repos":[{"name":"api"}],"prs":[{"repo":"api","number":1}]}`
+	s := front(t, webEngines{
+		"bad": func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/tasks" {
+				fmt.Fprintf(w, `[{"slug":"a","name":"A","repos":5},{"slug":"b","setup":{"x":1}},{"slug":"c","name":%q},7,null,
+					{"slug":"../../d","name":"D"},%s]`, strings.Repeat("x", maxTask), good)
+				return
+			}
+			fmt.Fprint(w, "{}")
+		},
+		"hung": func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/engine/sync" {
+				fmt.Fprint(w, "{}")
+				return
+			}
+			select {
+			case <-hang:
+			case <-r.Context().Done():
+			}
+		},
+	}, "bad", "hung")
+	start(t, s, "bad")
+	start(t, s, "hung")
+	at := time.Now()
+	got := s.bucketBoard()
+	if d := time.Since(at); d > 5*time.Second {
+		t.Errorf("a hung engine held the board up for %s", d)
+	}
+	if len(got) != 1 || got[0]["slug"] != "ok" || got[0]["asleep"] != nil || len(got[0]["repos"].([]any)) != 1 {
+		t.Errorf("board: %v", got)
+	}
+}
+
+// A board that cannot be read is not written over, and the server that does
+// not run the engines writes none.
+func TestBoardFilesAreKept(t *testing.T) {
+	s := front(t, webEngines{}, "work", "home")
+	path := s.buckets.m.Files("work").Board()
+	if err := os.WriteFile(path, []byte(`[{"slug":"a"`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.bucketBoard(); len(got) != 0 {
+		t.Errorf("board: %v", got)
+	}
+	s.buckets.saveBoards(true)
+	if b, _ := os.ReadFile(path); string(b) != `[{"slug":"a"` {
+		t.Errorf("the board that could not be read now holds %q", b)
+	}
+
+	const now = `[{"slug":"a","name":"A","status":"open"}]`
+	path = s.buckets.m.Files("home").Board()
+	second := &Server{cfg: s.cfg, st: s.st}
+	m, err := bucket.Open(s.cfg.StateDir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second.EnableBuckets(m)
+	defer second.StopBuckets()
+	second.bucketBoard() // sees it empty
+	if err := os.WriteFile(path, []byte(now), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := second.bucketBoard(); len(got) != 1 {
+		t.Errorf("the second server does not see what the first wrote: %v", got)
+	}
+	second.buckets.saveBoards(true)
+	if b, _ := os.ReadFile(path); string(b) != now {
+		t.Errorf("the second server wrote %s", b)
+	}
+}
+
+// The board of a bucket that sleeps comes from a file an engine's answers were
+// written to, so it is checked like an answer.
+func TestTheBoardOfASleepingBucket(t *testing.T) {
+	s := front(t, webEngines{}, "work")
+	m := s.buckets.m
 	const board = `[{"slug":"a","name":"A","status":"open","node":"studio","bucket":"private","waiting":2,"stack":{"up":true}},
 		{"slug":"../b","name":"B","status":"open"}, {"slug":"c","status":"what"}]`
 	if err := os.WriteFile(m.Files("work").Board(), []byte(board), 0o600); err != nil {

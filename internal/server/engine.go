@@ -235,12 +235,15 @@ func (e *engineState) settle(stateDir string, hello bucket.Hello) error {
 	git := settings.Git{Default: b.Git.Default}
 	for _, id := range b.Git.Identities {
 		git.Identities = append(git.Identities, id.GitIdentity)
-		if tok := hello.Tokens[id.ID]; tok != "" {
+		tok, told := hello.Tokens[id.ID]
+		if tok != "" {
 			if err := gitid.SetTokenFor(stateDir, id.GitIdentity, tok); err != nil {
 				return fmt.Errorf("the token of %s: %w", id.ID, err)
 			}
-		} else if err := gitid.RemoveToken(stateDir, id.ID); err != nil {
-			return err
+		} else if told {
+			if err := gitid.RemoveToken(stateDir, id.ID); err != nil {
+				return err
+			}
 		}
 	}
 	// A login the bucket no longer has leaves nothing behind.

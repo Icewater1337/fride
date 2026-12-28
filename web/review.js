@@ -734,7 +734,7 @@ function rvThreadBox(t) {
 async function rvThreadPut(t, body) {
   const p = pin();
   let nt;
-  try { nt = await api.put(`${p.base}/tasks/${p.slug}/changes/threads/${t.id}`, body); }
+  try { nt = await api.put(`${p.base}/tasks/${p.slug}/changes/threads/${encodeURIComponent(t.id)}`, body); }
   catch (e) { toast(e.message); return; }
   if (stale(p)) return;
   if (body.send) {

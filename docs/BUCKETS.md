@@ -38,8 +38,7 @@ at one of its tasks (`idle_stop_minutes`; 0 never).
 
 ## Files
 
-Everything is in `$FRIDE_HOME/buckets/`, which FrIDE only makes with the first
-bucket:
+Everything is in `$FRIDE_HOME/buckets/`, the one folder that buckets add:
 
 ```
 buckets/<id>/bucket.json     the settings

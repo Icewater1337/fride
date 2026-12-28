@@ -155,6 +155,10 @@ func (b Bucket) Label() string {
 	return b.ID
 }
 
+// Walled reports whether the bucket runs in a place that keeps it from this
+// computer and the other buckets, and does not only sort.
+func (b Bucket) Walled() bool { return b.RunsIn != "" && b.RunsIn != Here }
+
 // IdleStop is after how long without use the bucket is put to sleep, 0 for
 // never.
 func (b Bucket) IdleStop() time.Duration {

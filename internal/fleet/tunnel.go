@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"sort"
@@ -150,12 +151,15 @@ func tunnelTo(ctx context.Context, t Target, port int) (net.Conn, *bufio.Reader,
 	if t.Key != "" {
 		auth = "Authorization: Bearer " + t.Key + "\r\n"
 	}
+	// The answer is awaited for a while only, and its head has an end.
+	_ = c.SetDeadline(time.Now().Add(15 * time.Second))
+	head := &io.LimitedReader{R: c, N: 64 << 10}
 	req := fmt.Sprintf("GET /fleet/tunnel?port=%d HTTP/1.1\r\nHost: %s\r\n%sUpgrade: %s\r\nConnection: Upgrade\r\n\r\n", port, Host, auth, tunnelProto)
 	if _, err := io.WriteString(c, req); err != nil {
 		c.Close()
 		return nil, nil, err
 	}
-	br := bufio.NewReader(c)
+	br := bufio.NewReader(head)
 	resp, err := http.ReadResponse(br, nil)
 	if err != nil {
 		c.Close()
@@ -166,6 +170,8 @@ func tunnelTo(ctx context.Context, t Target, port int) (net.Conn, *bufio.Reader,
 		c.Close()
 		return nil, nil, fmt.Errorf("%s: %s", resp.Status, body)
 	}
+	head.N = math.MaxInt64
+	_ = c.SetDeadline(time.Time{})
 	return c, br, nil
 }
 

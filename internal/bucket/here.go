@@ -2,7 +2,8 @@ package bucket
 
 import (
 	"context"
-	"errors"
+	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -50,9 +51,9 @@ func (h HerePlace) Start(ctx context.Context, o Launch) (*Process, error) {
 	if err != nil {
 		return nil, err
 	}
-	if p.Addr == "" {
+	if h, _, err := net.SplitHostPort(p.Addr); err != nil || h != "127.0.0.1" {
 		p.Kill()
-		return nil, errors.New("the engine did not say where it listens")
+		return nil, fmt.Errorf("the engine says it listens on %q", p.Addr)
 	}
 	p.Dial = p.Addr
 	return p, nil
@@ -85,5 +86,14 @@ func hereEnv(f Files) []string {
 		"CODEX_HOME="+filepath.Join(f.Home(), "codex"),
 		"GH_CONFIG_DIR="+filepath.Join(f.Home(), "gh"),
 		"GLAB_CONFIG_DIR="+filepath.Join(f.Home(), "glab"),
+		// Not enough for these two: without a login in their folder they look
+		// into the computer's keychain, where yours is. A token in the
+		// environment comes first, so a bucket without a login gets one that
+		// is none. A task with a login has its own (gitid.Env).
+		"GH_TOKEN="+noLogin, "GH_ENTERPRISE_TOKEN="+noLogin, "GITLAB_TOKEN="+noLogin,
+		// Nor does ssh find your keys. The bucket's addresses are https.
+		"GIT_SSH_COMMAND=ssh -F /dev/null -o IdentityFile=/dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes",
 	)
 }
+
+const noLogin = "this-bucket-has-no-login"

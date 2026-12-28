@@ -35,7 +35,9 @@ type Hello struct {
 	Repos      string `json:"repos"`
 	Workspaces string `json:"workspaces"`
 	// Tokens are the git logins' tokens by identity id, or what stands for
-	// them where the wall adds the real one on the way out.
+	// them where the wall adds the real one on the way out. "" is a token that
+	// was taken away; an identity that is not named here keeps what it has,
+	// which may be one set inside the bucket.
 	Tokens map[string]string `json:"tokens,omitempty"`
 }
 
@@ -82,6 +84,19 @@ type Process struct {
 	once  sync.Once
 }
 
+// Attach is a Process for an engine that is reached at dial and was not started
+// by a Place: a test's. end is called when it is to end.
+func Attach(dial string, end func()) *Process {
+	p := &Process{Dial: dial, Done: make(chan struct{})}
+	p.stdin = closer(sync.OnceFunc(func() { end(); close(p.Done) }))
+	p.kill = func() {}
+	return p
+}
+
+type closer func()
+
+func (c closer) Close() error { c(); return nil }
+
 // Release ends the engine's input, on which it closes its terminals and
 // exits.
 func (p *Process) Release() { p.once.Do(func() { p.stdin.Close() }) }
@@ -96,12 +111,13 @@ func launch(ctx context.Context, cmd *exec.Cmd, hello Hello, log io.Writer) (*Pr
 	if err != nil {
 		return nil, err
 	}
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
+	out, outW := io.Pipe()
+	cmd.Stdout = outW
 	tail := &lastLines{w: log}
 	cmd.Stderr = tail
+	// A child that outlives the engine may hold its output open. Waiting for
+	// that one would be waiting forever.
+	cmd.WaitDelay = 5 * time.Second
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
@@ -114,13 +130,21 @@ func launch(ctx context.Context, cmd *exec.Cmd, hello Hello, log io.Writer) (*Pr
 		_ = cmd.Wait()
 		return nil, err
 	}
-	greeted := make(chan error, 2) // one from each goroutine below
+	greeted := make(chan error, 2) // one from each of the first two goroutines
+	read := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		outW.Close()
+		<-read
+		close(p.Done)
+	}()
 	go func() {
 		if _, err := in.Write(append(line, '\n')); err != nil {
 			greeted <- fmt.Errorf("the engine did not start: %w", err)
 		}
 	}()
 	go func() {
+		defer close(read)
 		r := bufio.NewReaderSize(out, 64<<10)
 		var g Greeting
 		// A place's own tools may print before the engine does.
@@ -131,8 +155,6 @@ func launch(ctx context.Context, cmd *exec.Cmd, hello Hello, log io.Writer) (*Pr
 			}
 			if err != nil {
 				greeted <- errors.New("the engine ended before it answered")
-				_ = cmd.Wait()
-				close(p.Done)
 				return
 			}
 			_, _ = tail.Write([]byte(l))
@@ -147,8 +169,6 @@ func launch(ctx context.Context, cmd *exec.Cmd, hello Hello, log io.Writer) (*Pr
 			greeted <- nil
 		}
 		_, _ = io.Copy(tail, r)
-		_ = cmd.Wait()
-		close(p.Done)
 	}()
 
 	select {

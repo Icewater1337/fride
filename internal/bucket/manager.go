@@ -28,11 +28,16 @@ const (
 // machine.
 const StartTimeout = 10 * time.Minute
 
+// stopFor is how long an engine may take to stop its stacks and terminals.
+var stopFor = 45 * time.Second
+
 // Engine is a bucket's running engine, as the front reaches it.
 type Engine struct {
 	*Process
 	Bucket string
 	Key    string
+	// Walled: it runs in a place of its own, not here.
+	Walled bool
 }
 
 // View is a bucket as the front shows it.
@@ -58,6 +63,8 @@ type Manager struct {
 	Started func(ctx context.Context, e *Engine) error
 	// AskStop asks an engine to end in good order. Nil only ends its input.
 	AskStop func(ctx context.Context, e *Engine) error
+	// Ended is called when an engine is gone, however it ended.
+	Ended func(id string)
 
 	mu      sync.Mutex
 	running map[string]*slot
@@ -130,7 +137,7 @@ func (m *Manager) List() []View {
 	out := make([]View, 0, len(all))
 	for _, id := range all {
 		b, err := load(m.stateDir, id)
-		v := View{Bucket: b, State: Awake, Isolated: b.RunsIn != "" && b.RunsIn != Here}
+		v := View{Bucket: b, State: Awake, Isolated: b.Walled()}
 		if id != Default {
 			s := m.slot(id)
 			m.mu.Lock()
@@ -343,7 +350,7 @@ func (m *Manager) start(id string) (e *Engine, err error) {
 		out.Close()
 		return nil, err
 	}
-	e = &Engine{Process: p, Bucket: id, Key: hello.Key}
+	e = &Engine{Process: p, Bucket: id, Key: hello.Key, Walled: b.Walled()}
 	if m.Started != nil {
 		if err := m.Started(ctx, e); err != nil {
 			p.Kill()
@@ -369,14 +376,15 @@ func (m *Manager) watch(s *slot, e *Engine, out io.Closer) {
 	<-e.Done
 	out.Close()
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if s.engine != e {
-		return
-	}
-	s.engine = nil
-	if s.state == Awake {
+	mine := s.engine == e && s.state == Awake && !m.closing // else end or Close is at it
+	if mine {
+		s.engine = nil
 		s.state, s.err = Failed, fmt.Errorf("the engine ended unexpectedly; see %s", m.Files(e.Bucket).Log())
 		log.Printf("bucket %s: %v", e.Bucket, s.err)
+	}
+	m.mu.Unlock()
+	if mine && m.Ended != nil {
+		m.Ended(e.Bucket)
 	}
 }
 
@@ -415,7 +423,7 @@ func (m *Manager) end(s *slot) {
 		return
 	}
 	if m.AskStop != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), stopFor)
 		if err := m.AskStop(ctx, e); err != nil {
 			log.Printf("bucket %s: asked to stop: %v", e.Bucket, err)
 		}
@@ -431,6 +439,9 @@ func (m *Manager) end(s *slot) {
 	m.mu.Lock()
 	s.state, s.err, s.engine = Asleep, nil, nil
 	m.mu.Unlock()
+	if m.Ended != nil {
+		m.Ended(e.Bucket)
+	}
 	log.Printf("bucket %s: asleep", e.Bucket)
 }
 

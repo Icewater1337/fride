@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -42,10 +44,16 @@ type bucketsState struct {
 // engineView is what the front knows of a bucket's engine besides its
 // address. Everything in it came from the engine.
 type engineView struct {
-	info  engineInfo
-	board []map[string]any
-	saved time.Time // when board.json was last written
-	used  time.Time // when somebody last did something in the bucket
+	info    engineInfo
+	synced  time.Time // when the engine last answered
+	syncing bool      // it is being asked
+	// board is the tasks as last seen, nil while they are not known.
+	board  []map[string]any
+	seen   time.Time     // when the engine last sent it
+	asking chan struct{} // closed when the request under way is done
+	kept   []byte        // what board.json holds
+	saved  time.Time     // when board.json was last written
+	used   time.Time     // when somebody last did something in the bucket
 }
 
 // EnableBuckets makes this server the front of m's buckets.
@@ -66,12 +74,15 @@ func (s *Server) EnableBuckets(m *bucket.Manager) {
 	}
 	m.Started = func(ctx context.Context, e *bucket.Engine) error {
 		// Before anybody uses it: the slots it must keep off.
-		return s.syncEngine(e)
+		return s.syncEngine(ctx, e)
 	}
 	m.AskStop = func(ctx context.Context, e *bucket.Engine) error {
 		r := s.buckets.remote(e)
-		return r.callWith(r.patient, "POST", "/engine/stop", nil, nil)
+		return r.callCtx(ctx, r.patient, "POST", "/engine/stop", nil, nil)
 	}
+	// However an engine ends: its mirrors lead to an address and a key that
+	// are not the next one's.
+	m.Ended = func(id string) { s.buckets.mirrors.Close(bucketAt(id), "") }
 	stack.FleetBusy = s.slotTaken
 }
 
@@ -149,22 +160,25 @@ func (s *Server) refreshSlots(last string) {
 	if s.buckets == nil {
 		return
 	}
-	engines := s.buckets.m.Engines()
-	slices.SortStableFunc(engines, func(a, b *bucket.Engine) int {
-		return cmp.Compare(btoi(a.Bucket == last), btoi(b.Bucket == last))
-	})
-	for _, e := range engines {
-		if err := s.syncEngine(e); err != nil {
+	// Somebody waits for this: an engine that does not answer at once is
+	// taken by its last word.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	sync1 := func(e *bucket.Engine) {
+		if err := s.syncEngine(ctx, e); err != nil {
 			log.Printf("%v", err)
 		}
 	}
-}
-
-func btoi(b bool) int {
-	if b {
-		return 1
+	var wg sync.WaitGroup
+	for _, e := range s.buckets.m.Engines() {
+		if e.Bucket != last {
+			wg.Go(func() { sync1(e) })
+		}
 	}
-	return 0
+	wg.Wait()
+	if e := s.buckets.m.Engine(last); e != nil {
+		sync1(e)
+	}
 }
 
 // ---------------------------------------------------------------- what engines report
@@ -195,19 +209,29 @@ type engineRepo struct {
 }
 
 // syncEngine exchanges the state both sides need of each other.
-func (s *Server) syncEngine(e *bucket.Engine) error {
-	busy := map[int]string{}
-	for k, who := range s.slotsElsewhere() {
-		if !strings.HasPrefix(who, "@"+e.Bucket+"/") {
-			busy[k] = who
-		}
+func (s *Server) syncEngine(ctx context.Context, e *bucket.Engine) error {
+	held := s.peerSlots()
+	m := maps.Clone(held)
+	if m == nil {
+		m = map[int]string{}
 	}
 	for _, r := range stack.Registry(s.cfg) {
-		busy[r.K] = r.Name
+		m[r.K] = r.Name
+	}
+	s.addBucketSlots(m, e.Bucket)
+	// A bucket learns that a slot is taken, not by whom: the names of tasks
+	// are other buckets' business.
+	busy := map[int]string{}
+	for k := range m {
+		busy[k] = "outside this bucket"
 	}
 	var info engineInfo
-	if err := s.buckets.remote(e).call("POST", "/engine/sync", engineSync{Busy: busy}, &info); err != nil {
+	r := s.buckets.remote(e)
+	if err := r.callCtx(ctx, r.client, "POST", "/engine/sync", engineSync{Busy: busy}, &info); err != nil {
 		return err
+	}
+	if len(info.Repos) > maxRepos {
+		info.Repos = info.Repos[:maxRepos]
 	}
 	b := s.buckets
 	b.mu.Lock()
@@ -215,25 +239,65 @@ func (s *Server) syncEngine(e *bucket.Engine) error {
 	if info.Working > 0 || info.Stacks > 0 || info.Busy {
 		v.used = time.Now()
 	}
-	v.info = info
+	v.info, v.synced = info, time.Now()
 	b.mu.Unlock()
 	return nil
 }
 
-// bucketSlots is which slots the awake buckets hold.
-func (s *Server) bucketSlots() map[int]string {
-	if s.buckets == nil {
-		return nil
+func btoi(b bool) int {
+	if b {
+		return 1
 	}
-	m := map[int]string{}
-	for _, e := range s.buckets.m.Engines() {
+	return 0
+}
+
+// maxRepos is how many repositories of a bucket are listed.
+const maxRepos = 200
+
+// addBucketSlots adds to m the slots that the awake buckets except one hold.
+//
+// What a bucket holds is its own word, so it counts for no more than it has
+// to. A slot that does not exist or that somebody else holds is ignored. And a
+// walled bucket has a network of its own, where no port of ours is in the way:
+// its slots are kept free only so that they can be mirrored here, and only as
+// long as another one is left. So no bucket can keep the others from starting
+// a stack by claiming all slots.
+func (s *Server) addBucketSlots(m map[int]string, except string) {
+	if s.buckets == nil {
+		return
+	}
+	walled := map[int]string{}
+	slots := s.cfg.Settings.Slots()
+	engines := s.buckets.m.Engines()
+	slices.SortStableFunc(engines, func(a, b *bucket.Engine) int { // those that count first
+		return cmp.Compare(btoi(a.Walled), btoi(b.Walled))
+	})
+	for _, e := range engines {
+		if e.Bucket == except {
+			continue
+		}
+		into := m
+		if e.Walled {
+			into = walled
+		}
 		s.buckets.mu.Lock()
 		for _, sl := range s.buckets.viewLocked(e.Bucket).info.Slots {
-			m[sl.K] = "@" + e.Bucket + "/" + sl.Name
+			if sl.K >= 1 && sl.K <= slots && m[sl.K] == "" && walled[sl.K] == "" {
+				into[sl.K] = "@" + e.Bucket + "/" + sl.Name
+			}
 		}
 		s.buckets.mu.Unlock()
 	}
-	return m
+	free := slots
+	own := stack.Registry(s.cfg)
+	for k := 1; k <= slots; k++ {
+		if m[k] != "" || walled[k] != "" || slices.ContainsFunc(own, func(e stack.Entry) bool { return e.K == k }) {
+			free--
+		}
+	}
+	if free > 0 {
+		maps.Copy(m, walled)
+	}
 }
 
 // syncEvery is how often the front and its engines exchange their state. An
@@ -246,14 +310,35 @@ func (s *Server) runBuckets() {
 	go s.buckets.m.StartAgain()
 	for range time.Tick(syncEvery) {
 		for _, e := range s.buckets.m.Engines() {
-			if err := s.syncEngine(e); err != nil {
-				log.Printf("%v", err)
-				continue
-			}
-			s.idleStop(e)
+			go s.lookAfter(e)
 		}
 		s.buckets.saveBoards(false)
 	}
+}
+
+// lookAfter is one round for one engine. Each has its own, so that one that
+// hangs is nobody else's trouble.
+func (s *Server) lookAfter(e *bucket.Engine) {
+	b := s.buckets
+	b.mu.Lock()
+	v := b.viewLocked(e.Bucket)
+	busy := v.syncing
+	v.syncing = true
+	b.mu.Unlock()
+	if busy {
+		return
+	}
+	defer func() {
+		b.mu.Lock()
+		v.syncing = false
+		b.mu.Unlock()
+	}()
+	if err := s.syncEngine(context.Background(), e); err != nil {
+		log.Printf("%v", err)
+		return
+	}
+	b.askBoard(e, syncEvery)
+	s.idleStop(e)
 }
 
 func (s *Server) idleStop(e *bucket.Engine) {
@@ -306,83 +391,144 @@ func (s *Server) bucketBoard() []map[string]any {
 	return out
 }
 
+// A board is asked for again when somebody looks, but the looking does not
+// wait for long: the last known one is a few seconds old at most.
+const (
+	boardPatience = 700 * time.Millisecond
+	boardStale    = 30 * time.Second
+)
+
+// askBoard fetches the tasks of an engine and waits up to wait for them. Only
+// one request is under way at a time.
+func (b *bucketsState) askBoard(e *bucket.Engine, wait time.Duration) {
+	b.mu.Lock()
+	v := b.viewLocked(e.Bucket)
+	done := v.asking
+	if done == nil {
+		done = make(chan struct{})
+		v.asking = done
+		go func() {
+			var tasks []json.RawMessage
+			err := b.remote(e).call("GET", "/api/tasks", nil, &tasks)
+			board := checkedBoard(tasks)
+			b.mu.Lock()
+			if err == nil {
+				v.board, v.seen = board, time.Now()
+			}
+			v.asking = nil
+			b.mu.Unlock()
+			close(done)
+		}()
+	}
+	b.mu.Unlock()
+	select {
+	case <-done:
+	case <-time.After(wait):
+	}
+}
+
 func (s *Server) boardOf(id string) []map[string]any {
 	b := s.buckets
-	awake := false
-	if e := b.m.Engine(id); e != nil {
-		var tasks []map[string]any
-		if err := b.remote(e).call("GET", "/api/tasks", nil, &tasks); err == nil {
-			awake = true
-			b.mu.Lock()
-			b.viewLocked(id).board = checkedBoard(tasks)
-			b.mu.Unlock()
-		}
+	e := b.m.Engine(id)
+	if e != nil {
+		b.askBoard(e, boardPatience)
 	}
 	b.mu.Lock()
 	v := b.viewLocked(id)
-	if v.board == nil {
-		v.board = readBoard(b.m.Files(id).Board())
-	}
-	board := v.board
+	board := b.boardLocked(id, v)
+	awake := e != nil && time.Since(v.seen) < boardStale
 	b.mu.Unlock()
 	out := make([]map[string]any, 0, len(board))
 	for _, t := range board {
-		c := make(map[string]any, len(t)+4)
-		for k, val := range t {
-			c[k] = val
-		}
+		c := maps.Clone(t)
 		c["node"], c["nodeSelf"], c["bucket"] = bucketAt(id), false, id
-		delete(c, "asleep")
 		if !awake {
 			c["asleep"] = true
-			// What only a running engine can have.
-			c["attention"] = false
-			for _, k := range []string{"waiting", "working", "stack", "terminals"} {
-				delete(c, k)
-			}
+			quiet(c)
 		}
 		out = append(out, c)
 	}
 	return out
 }
 
-// maxBoard is how many tasks of one bucket the board shows.
-const maxBoard = 1000
+// quiet takes from a task what only a running engine can have.
+func quiet(t map[string]any) {
+	t["attention"] = false
+	for _, k := range []string{"waiting", "working", "stack", "terminals"} {
+		delete(t, k)
+	}
+}
 
-// checkedBoard keeps the entries of an engine's task list that are tasks. The
-// slug becomes part of addresses, so it is checked like a local one's.
-func checkedBoard(tasks []map[string]any) []map[string]any {
+// boardLocked is the bucket's tasks as far as they are known.
+func (b *bucketsState) boardLocked(id string, v *engineView) []map[string]any {
+	if v.board != nil {
+		return v.board
+	}
+	board, raw, err := readBoard(b.m.Files(id).Board())
+	if err != nil {
+		// Shown as empty, but never written down as that.
+		log.Printf("bucket %s: its board: %v", id, err)
+		return nil
+	}
+	if b.m.Owner() { // else another server writes it, and it changes
+		v.board, v.kept = board, raw
+	}
+	return board
+}
+
+// maxBoard is how many tasks of one bucket the board shows, and maxTask how
+// much there may be to one.
+const (
+	maxBoard = 1000
+	maxTask  = 64 << 10
+)
+
+// checkedBoard keeps the entries of an engine's task list that are tasks. They
+// go through the type a task here has: the UI draws all buckets in one go, and
+// one field of an unexpected shape would take the others' cards down with it.
+// The slug becomes part of addresses, so it is checked like a local one's.
+func checkedBoard(tasks []json.RawMessage) []map[string]any {
 	out := []map[string]any{}
-	for _, t := range tasks {
-		slug, _ := t["slug"].(string)
-		if store.ValidateSlug(slug) != nil || len(out) == maxBoard {
+	for _, raw := range tasks {
+		v := taskView{Task: &store.Task{}}
+		if len(out) == maxBoard || len(raw) > maxTask || json.Unmarshal(raw, &v) != nil ||
+			v.Task == nil || store.ValidateSlug(v.Slug) != nil {
 			continue
 		}
-		if _, ok := t["name"].(string); !ok {
-			t["name"] = slug
+		if v.Name == "" {
+			v.Name = v.Slug
 		}
-		if st, ok := t["status"].(string); !ok || !store.ValidStatus(store.Status(st)) {
-			t["status"] = string(store.StatusOpen)
+		if !store.ValidStatus(v.Status) {
+			v.Status = store.StatusOpen
 		}
-		out = append(out, t)
+		v.Terminals = nil
+		out = append(out, toMap(&v))
 	}
 	return out
 }
 
-func readBoard(path string) []map[string]any {
-	out := []map[string]any{}
-	if b, err := os.ReadFile(path); err == nil {
-		var tasks []map[string]any
-		if json.Unmarshal(b, &tasks) == nil {
-			out = checkedBoard(tasks)
-		}
+func readBoard(path string) (board []map[string]any, raw []byte, err error) {
+	raw, err = os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return []map[string]any{}, nil, nil
 	}
-	return out
+	if err != nil {
+		return nil, nil, err
+	}
+	var tasks []json.RawMessage
+	if err := json.Unmarshal(raw, &tasks); err != nil {
+		return nil, nil, err
+	}
+	return checkedBoard(tasks), raw, nil
 }
 
-// saveBoards writes down the boards seen, for when their buckets sleep:
-// every half minute, and all of them at the end.
+// saveBoards writes down the boards seen that changed, for when their buckets
+// sleep: every half minute, and all of them at the end. Only the server that
+// runs the engines has any to write.
 func (b *bucketsState) saveBoards(all bool) {
+	if !b.m.Owner() {
+		return
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for id, v := range b.known {
@@ -393,12 +539,27 @@ func (b *bucketsState) saveBoards(all bool) {
 			delete(b.known, id) // the bucket is gone
 			continue
 		}
-		v.saved = time.Now()
-		if err := atomicfile.WriteJSON(b.m.Files(id).Board(), v.board, 0o600); err != nil {
-			log.Printf("bucket %s: %v", id, err)
+		still := make([]map[string]any, 0, len(v.board))
+		for _, t := range v.board {
+			c := maps.Clone(t)
+			quiet(c)
+			still = append(still, c)
 		}
+		now, err := json.Marshal(still)
+		if err != nil || bytes.Equal(now, v.kept) {
+			continue
+		}
+		v.saved = time.Now()
+		if err := atomicfile.Write(b.m.Files(id).Board(), now, 0o600); err != nil {
+			log.Printf("bucket %s: %v", id, err)
+			continue
+		}
+		v.kept = now
 	}
 }
+
+// hasBuckets reports whether there is a bucket beside "default".
+func (s *Server) hasBuckets() bool { return s.buckets != nil && len(s.buckets.m.Others()) > 0 }
 
 // ---------------------------------------------------------------- the API
 
@@ -422,11 +583,11 @@ func (s *Server) bucketView(v bucket.View) bucketView {
 	s.buckets.mu.Lock()
 	defer s.buckets.mu.Unlock()
 	k := s.buckets.viewLocked(v.ID)
-	if k.board == nil {
-		k.board = readBoard(s.buckets.m.Files(v.ID).Board())
-	}
-	out.Tasks = len(k.board)
+	out.Tasks = len(s.buckets.boardLocked(v.ID, k))
 	if v.State == bucket.Awake {
+		if !k.synced.IsZero() && time.Since(k.synced) > boardStale && out.Error == "" {
+			out.Error = "it does not answer"
+		}
 		info := k.info
 		out.Info = &info
 	}
@@ -489,7 +650,6 @@ func (s *Server) handleBuckets(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]bool{"ok": true})
 
 	case action == "stop" && r.Method == http.MethodPost:
-		s.buckets.mirrors.Close(bucketAt(id), "")
 		s.boardOf(id) // as it is now, for while it sleeps
 		if err := m.Stop(id); err != nil {
 			writeErr(w, 400, err)

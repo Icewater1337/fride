@@ -1,21 +1,33 @@
 /* FrIDE UI. Vanilla JS on purpose: no build step, so the Go binary is the
    only thing you have to run. */
 
+// addr refuses an address with a step upwards in it. Ids and names from a
+// bucket or another computer become part of addresses, and the browser
+// resolves "..": one that holds some would leave the place it came from and
+// reach another's tasks.
+function addr(u) {
+  const p = String(u).split(/[?#]/)[0];
+  if (/[\\\x00-\x1f]/.test(p) || p.split('/').some(s => /^(\.|%2e){1,2}$/i.test(s))) {
+    throw new Error('Refused an address that leads elsewhere: ' + p);
+  }
+  return u;
+}
+
 const api = {
-  async get(u) { return handle(await fetch(u)); },
+  async get(u) { return handle(await fetch(addr(u))); },
   async post(u, body) {
-    return handle(await fetch(u, {
+    return handle(await fetch(addr(u), {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body)
     }));
   },
   async put(u, body) {
-    return handle(await fetch(u, {
+    return handle(await fetch(addr(u), {
       method: 'PUT', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
     }));
   },
-  async del(u) { return handle(await fetch(u, { method: 'DELETE' })); },
+  async del(u) { return handle(await fetch(addr(u), { method: 'DELETE' })); },
 };
 
 async function handle(res) {
@@ -400,7 +412,10 @@ function renderColumns(tasks, force) {
     // work through rather than hunting them among the visible ones.
     const items = tasks.filter(t => t.status === s && (state.showHidden ? t.hidden : !t.hidden));
     $('#count-' + s).textContent = items.length;
-    for (const t of items) col.appendChild(card(t));
+    for (const t of items) {
+      // One task that cannot be drawn is one card missing, not the board.
+      try { col.appendChild(card(t)); } catch (e) { console.error('task ' + t.slug, e); }
+    }
     if (!items.length) col.appendChild(emptyColumn(s, visible.length));
   }
 }
@@ -1414,7 +1429,7 @@ function attachTerm(sess, p = pin()) {
       if (!first.done) selectTerm(first.value);
     }
     updateTermEmpty();
-    try { await api.del(`${p.base}/tasks/${p.slug}/terminals/${sess.id}`); }
+    try { await api.del(`${p.base}/tasks/${p.slug}/terminals/${encodeURIComponent(sess.id)}`); }
     catch (e) { toast('Closing the session: ' + e.message); }
     state.closing.delete(sess.id);
     renderResumable(p).catch(() => {});
@@ -1459,7 +1474,7 @@ function startRename(tab, sess, p = pin()) {
     tab.replaceChild(span, input);
     if (!commit || !next || next === current) return;
     try {
-      await api.put(`${p.base}/tasks/${p.slug}/terminals/${sess.id}`, { title: next });
+      await api.put(`${p.base}/tasks/${p.slug}/terminals/${encodeURIComponent(sess.id)}`, { title: next });
       sess.title = next;
     } catch (e) {
       span.textContent = current;   // server rejected it — do not lie in the UI
@@ -3794,7 +3809,7 @@ $('#idea-publish').addEventListener('click', async () => {
     if (r.skipped) out.textContent = r.skipped;
     else {
       out.appendChild(document.createTextNode('pushed ' + r.branch));
-      if (r.link) {
+      if (webLink(r.link)) {
         const a = el('a', null, ' → ' + r.link);
         a.href = r.link; a.target = '_blank'; a.rel = 'noreferrer';
         out.appendChild(a);
@@ -3861,7 +3876,7 @@ $('#docpop-publish').addEventListener('click', async () => {
     if (pub.skipped) host.appendChild(document.createTextNode('ledger: ' + pub.skipped));
     else {
       host.appendChild(document.createTextNode(`ledger: pushed ${pub.path} on ${pub.branch}`));
-      if (pub.link) {
+      if (webLink(pub.link)) {
         const a = el('a', null, ' → ' + pub.link);
         a.href = pub.link; a.target = '_blank'; a.rel = 'noreferrer';
         host.appendChild(a);
