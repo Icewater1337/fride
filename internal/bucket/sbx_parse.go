@@ -110,20 +110,27 @@ func sbxRules(out []byte) ([]sbxRule, bool) {
 	return *p.Rules, true
 }
 
-// sbxDeniesAll reports whether the rules for all sandboxes deny every host and
-// allow none, as `sbx policy init deny-all` sets it up.
-func sbxDeniesAll(rules []sbxRule) bool {
-	deny := false
+// opens reports whether a rule lets something through to the network. Only
+// what is known not to is left out: rules for files, which concern folders of
+// this computer that a bucket gets none of, and rules that are switched off.
+func (r sbxRule) opens() bool {
+	return r.Decision != "deny" && !strings.HasPrefix(r.Type, "filesystem") && r.Status != "inactive" && r.Status != "disabled"
+}
+
+// sbxForAll reads the rules that are not one sandbox's own: whether they deny
+// every host, as `sbx policy init deny-all` sets it up, and whether one of
+// them allows something all the same.
+func sbxForAll(rules []sbxRule) (deny, allow bool) {
 	for _, r := range rules {
-		if r.Scope != "global" || r.Type != "network" || r.Status != "active" {
-			continue
+		switch {
+		case strings.HasPrefix(r.Scope, "sandbox:"):
+		case r.opens():
+			allow = true
+		case r.Scope == "global" && r.Type == "network" && r.Status == "active" && slices.Contains(r.Resources, "**"):
+			deny = true
 		}
-		if r.Decision != "deny" {
-			return false
-		}
-		deny = deny || slices.Contains(r.Resources, "**")
 	}
-	return deny
+	return deny, allow
 }
 
 // sbxSecrets are the names of what `sbx secret ls --json` lists: services sbx
@@ -145,12 +152,12 @@ func sbxSecretNames(out []byte) (sbxSecrets, bool) {
 			Name    string `json:"name"`
 			Service string `json:"service"`
 		} `json:"secrets"`
-		Custom []sbxCustom `json:"custom_secrets"`
+		Custom *[]sbxCustom `json:"custom_secrets"`
 	}
-	if json.Unmarshal(out, &l) != nil || l.Secrets == nil {
+	if json.Unmarshal(out, &l) != nil || l.Secrets == nil || l.Custom == nil {
 		return sbxSecrets{}, false
 	}
-	s := sbxSecrets{Custom: l.Custom}
+	s := sbxSecrets{Custom: *l.Custom}
 	for _, r := range *l.Secrets {
 		s.Services = append(s.Services, strings.ToLower(cmpOr(r.Name, r.Service)))
 	}

@@ -61,6 +61,8 @@ type Manager struct {
 	// Started is called once an engine runs, before anybody else may use it.
 	// An error ends it again.
 	Started func(ctx context.Context, e *Engine) error
+	// Tell hands a running engine its settings and logins anew.
+	Tell func(ctx context.Context, e *Engine, h Hello) error
 	// AskStop asks an engine to end in good order. Nil only ends its input.
 	AskStop func(ctx context.Context, e *Engine) error
 	// Ended is called when an engine is gone, however it ended.
@@ -78,6 +80,41 @@ type slot struct {
 	state  string
 	err    error
 	engine *Engine
+
+	// ready serialises what brings the wall up to the bucket's settings. Taken
+	// after op where both are.
+	ready sync.Mutex
+	// changes counts the times the settings or logins changed.
+	changes int
+	// open is what the wall lets through now, as far as is known.
+	open access
+	// late is when settings that did not get through are tried again, zero
+	// when there are none.
+	late time.Time
+}
+
+// access is what a bucket can use of the world: hosts, and logins by id.
+type access struct {
+	hosts  []string
+	logins []string
+}
+
+func accessOf(b Bucket, tokens map[string]string) access {
+	a := access{hosts: ownHosts(b)}
+	for id, t := range tokens {
+		if t != "" {
+			a.logins = append(a.logins, id)
+		}
+	}
+	return a
+}
+
+// beyond reports whether a holds something that now does not.
+func (a access) beyond(now access) bool {
+	more := func(have, want []string) bool {
+		return slices.ContainsFunc(have, func(s string) bool { return !slices.Contains(want, s) })
+	}
+	return more(a.hosts, now.hosts) || more(a.logins, now.logins)
 }
 
 // Open is the manager for the FrIDE folder stateDir. It adds the folder
@@ -227,7 +264,10 @@ func (m *Manager) remove(id string, drop func(Files) error) error {
 	s.op.Lock()
 	defer s.op.Unlock()
 	m.end(s)
-	st := loadState(m.stateDir, id)
+	st, err := loadState(m.stateDir, id)
+	if err != nil {
+		return err // it may name a machine that would be left behind
+	}
 	if p := m.places[b.RunsIn]; p != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
@@ -295,8 +335,7 @@ func (m *Manager) start(id string) (e *Engine, err error) {
 	if !m.Owner() {
 		return nil, ErrNotOwner
 	}
-	b, err := m.Get(id)
-	if err != nil {
+	if _, err := m.Get(id); err != nil {
 		return nil, err
 	}
 	s := m.slot(id)
@@ -305,9 +344,14 @@ func (m *Manager) start(id string) (e *Engine, err error) {
 	if e := m.Engine(id); e != nil {
 		return e, nil
 	}
+	// Only now, and counted: what changes from here on is seen at the end.
 	m.mu.Lock()
-	closing := m.closing
+	closing, seen := m.closing, s.changes
 	m.mu.Unlock()
+	b, err := m.Get(id)
+	if err != nil {
+		return nil, err
+	}
 	if closing {
 		return nil, errors.New("FrIDE is stopping")
 	}
@@ -328,68 +372,185 @@ func (m *Manager) start(id string) (e *Engine, err error) {
 	if err := place.Check(ctx); err != nil {
 		return nil, err
 	}
+	st, err := loadState(m.stateDir, id)
+	if err != nil {
+		return nil, err
+	}
 	out, err := openLog(m.Files(id).Log())
 	if err != nil {
 		return nil, err
 	}
-	key := make([]byte, 32)
-	if _, err := rand.Read(key); err != nil {
-		return nil, err
-	}
-	hello := Hello{Key: hex.EncodeToString(key), Bucket: b}
-	if m.Prepare != nil {
-		if err := m.Prepare(ctx, b, &hello); err != nil {
-			out.Close()
-			return nil, err
-		}
-	}
-	st := loadState(m.stateDir, id)
-	p, err := place.Start(ctx, Launch{Bucket: b, Files: m.Files(id), State: &st, Hello: hello, Log: out})
+	keep := func() error { return saveState(m.stateDir, id, st) }
+	e, err = m.run(ctx, s, place, b, Launch{Files: m.Files(id), State: &st, Keep: keep, Log: out})
 	if err != nil {
-		_ = saveState(m.stateDir, id, st) // a sandbox may have been made
 		out.Close()
 		return nil, err
 	}
-	e = &Engine{Process: p, Bucket: id, Key: hello.Key, Walled: b.Walled()}
+	fail := func(err error) (*Engine, error) {
+		e.Kill()
+		<-e.Done
+		out.Close()
+		return nil, err
+	}
 	if m.Started != nil {
 		if err := m.Started(ctx, e); err != nil {
-			p.Kill()
-			<-p.Done
-			out.Close()
-			return nil, err
+			return fail(err)
 		}
 	}
 	st.Awake, st.Started = true, time.Now().UTC().Truncate(time.Second)
-	if err := saveState(m.stateDir, id, st); err != nil {
-		log.Printf("bucket %s: %v", id, err)
+	if err := keep(); err != nil {
+		return fail(err)
 	}
-	m.mu.Lock()
-	s.state, s.err, s.engine = Awake, nil, e
-	m.mu.Unlock()
+	for {
+		m.mu.Lock()
+		if s.changes == seen {
+			s.state, s.err, s.engine, s.late = Awake, nil, e, time.Time{}
+			m.mu.Unlock()
+			break
+		}
+		seen = s.changes
+		m.mu.Unlock()
+		if err := m.bring(s, e); err != nil {
+			return fail(err)
+		}
+	}
 	log.Printf("bucket %s: awake", id)
 	go m.watch(s, e, out)
 	return e, nil
 }
 
-// Hello is what a running engine is told when its bucket's settings or logins
-// have changed. What guards the bucket outside is brought up to them first.
-func (m *Manager) Hello(ctx context.Context, id string) (Hello, error) {
-	b, err := m.Get(id)
-	if err != nil {
-		return Hello{}, err
+// run starts the engine of b with the settings and logins of now.
+func (m *Manager) run(ctx context.Context, s *slot, place Place, b Bucket, o Launch) (*Engine, error) {
+	s.ready.Lock()
+	defer s.ready.Unlock()
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return nil, err
 	}
-	place := m.places[b.RunsIn]
-	if place == nil {
-		return Hello{}, fmt.Errorf("this FrIDE cannot run a bucket in %q", b.RunsIn)
-	}
-	h := Hello{Bucket: b}
+	o.Bucket, o.Hello = b, Hello{Key: hex.EncodeToString(key), Bucket: b}
 	if m.Prepare != nil {
-		if err := m.Prepare(ctx, b, &h); err != nil {
-			return h, err
+		if err := m.Prepare(ctx, b, &o.Hello); err != nil {
+			return nil, err
 		}
 	}
-	st := loadState(m.stateDir, id)
-	return place.Ready(ctx, Launch{Bucket: b, Files: m.Files(id), State: &st, Hello: h})
+	p, err := place.Start(ctx, o)
+	if err != nil {
+		return nil, err
+	}
+	s.open = accessOf(b, o.Hello.Tokens)
+	return &Engine{Process: p, Bucket: b.ID, Key: o.Hello.Key, Walled: b.Walled()}, nil
+}
+
+// applyFor bounds bringing a running bucket up to its settings.
+const applyFor = 2 * time.Minute
+
+// Apply brings a running bucket up to its settings and logins, which have
+// just changed: what guards it outside first, then its engine. One that starts
+// takes them before it is awake, one that sleeps when it wakes.
+//
+// Whatever does not get through is tried again (Retry). But if it was to take
+// something away from the bucket, the bucket is stopped: what it may use is
+// never more than its settings say.
+func (m *Manager) Apply(id string) error {
+	s := m.slot(id)
+	m.mu.Lock()
+	s.changes++
+	e := s.engine
+	m.mu.Unlock()
+	if e == nil {
+		return nil
+	}
+	return m.apply(s, e)
+}
+
+// Retry tries settings again that did not get through to a running bucket.
+func (m *Manager) Retry(e *Engine) {
+	s := m.slot(e.Bucket)
+	m.mu.Lock()
+	due := s.engine == e && !s.late.IsZero() && time.Now().After(s.late)
+	m.mu.Unlock()
+	if due {
+		_ = m.apply(s, e)
+	}
+}
+
+func (m *Manager) apply(s *slot, e *Engine) error {
+	err := m.bring(s, e)
+	if err == nil || !errors.Is(err, errStillOpen) {
+		m.mu.Lock()
+		if s.engine == e && s.state == Awake {
+			s.err, s.late = nil, time.Time{}
+			if err != nil {
+				s.err, s.late = fmt.Errorf("its changed settings are not in force yet: %w", err), time.Now().Add(30*time.Second)
+			}
+		}
+		m.mu.Unlock()
+		return err
+	}
+	s.op.Lock()
+	defer s.op.Unlock()
+	if m.Engine(e.Bucket) != e {
+		return err // ended meanwhile, and a start brings the wall up first
+	}
+	log.Printf("bucket %s: stopping it: %v", e.Bucket, err)
+	m.end(s)
+	if e.halt != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if herr := e.halt(ctx); herr != nil {
+			err = errors.Join(err, herr)
+		}
+	}
+	m.set(s, Failed, err)
+	return err
+}
+
+var errStillOpen = errors.New("what was taken away from this bucket could not be closed, so it was stopped")
+
+// bring is one try, or two: with a tool like sbx the second often works.
+func (m *Manager) bring(s *slot, e *Engine) error {
+	s.ready.Lock()
+	defer s.ready.Unlock()
+	// Not bound to whoever asked: a window that is closed must not leave it
+	// half done.
+	ctx, cancel := context.WithTimeout(context.Background(), applyFor)
+	defer cancel()
+	b, err := m.Get(e.Bucket)
+	if err != nil {
+		return err
+	}
+	h := Hello{Bucket: b}
+	try := func() error {
+		if m.Prepare != nil {
+			if err := m.Prepare(ctx, b, &h); err != nil {
+				return err
+			}
+		}
+		st, err := loadState(m.stateDir, b.ID)
+		if err != nil {
+			return err
+		}
+		told, err := m.places[b.RunsIn].Ready(ctx, Launch{Bucket: b, Files: m.Files(b.ID), State: &st, Hello: h})
+		if err != nil || m.Tell == nil {
+			return err
+		}
+		return m.Tell(ctx, e, told)
+	}
+	if err = try(); err != nil {
+		err = try()
+	}
+	now := accessOf(b, h.Tokens)
+	if err == nil {
+		s.open = now
+		return nil
+	}
+	if s.open.beyond(now) {
+		return fmt.Errorf("%w: %w", errStillOpen, err)
+	}
+	// Some of what is new may be open already.
+	s.open.hosts = append(s.open.hosts, now.hosts...)
+	s.open.logins = append(s.open.logins, now.logins...)
+	return err
 }
 
 // watch notices an engine that ends by itself.
@@ -424,7 +585,10 @@ func (m *Manager) Stop(id string) error {
 	s.op.Lock()
 	defer s.op.Unlock()
 	m.end(s)
-	st := loadState(m.stateDir, id)
+	st, err := loadState(m.stateDir, id)
+	if err != nil {
+		return err
+	}
 	st.Awake = false
 	return saveState(m.stateDir, id, st)
 }
@@ -473,7 +637,12 @@ func (m *Manager) StartAgain() {
 		return
 	}
 	for _, id := range m.Others() {
-		if loadState(m.stateDir, id).Awake {
+		st, err := loadState(m.stateDir, id)
+		if err != nil {
+			log.Printf("bucket %s: %v", id, err)
+			continue
+		}
+		if st.Awake {
 			_, _ = m.start(id) // said in the list and the log
 		}
 	}
@@ -503,12 +672,61 @@ func (m *Manager) Close() {
 	}
 }
 
-// maxLog is where an engine's log is moved to engine.log.1.
+// maxLog is where an engine's log is moved to engine.log.1. What is written
+// comes from inside the bucket, so it is looked at while it grows.
 const maxLog = 4 << 20
 
-func openLog(path string) (*os.File, error) {
-	if fi, err := os.Stat(path); err == nil && fi.Size() > maxLog {
-		_ = os.Rename(path, path+".1")
+type engineLog struct {
+	mu   sync.Mutex
+	path string
+	f    *os.File
+	size int64
+}
+
+func openLog(path string) (*engineLog, error) {
+	l := &engineLog{path: path}
+	return l, l.open()
+}
+
+func (l *engineLog) open() error {
+	fi, err := os.Stat(l.path)
+	if err == nil && fi.Size() > maxLog {
+		_ = os.Rename(l.path, l.path+".1")
 	}
-	return os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if l.f, err = os.OpenFile(l.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err != nil {
+		return err
+	}
+	if fi, err = l.f.Stat(); err == nil {
+		l.size = fi.Size()
+	}
+	return err
+}
+
+func (l *engineLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.f == nil {
+		return 0, os.ErrClosed
+	}
+	if l.size > maxLog {
+		l.f.Close()
+		l.f = nil
+		if err := l.open(); err != nil {
+			return 0, err
+		}
+	}
+	n, err := l.f.Write(p)
+	l.size += int64(n)
+	return n, err
+}
+
+func (l *engineLog) Close() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.f == nil {
+		return nil
+	}
+	err := l.f.Close()
+	l.f = nil
+	return err
 }

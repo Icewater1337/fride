@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -216,6 +217,8 @@ func playSbx(dir string, args []string) int {
 			return show([]any{})
 		}
 		return show([]map[string]any{{"host_ip": "127.0.0.1", "host_port": b.Port, "sandbox_port": EnginePort}})
+	case args[0] == "stop":
+		box(args[1]).Status = "stopped"
 	case args[0] == "rm":
 		box(args[len(args)-1])
 		delete(s.Boxes, args[len(args)-1])
@@ -359,8 +362,8 @@ func TestSandboxOfABucket(t *testing.T) {
 		t.Fatal(err)
 	}
 	tokens["gh"] = ""
-	h, err = m.Hello(ctx, "work")
-	if err != nil || h.Tokens["gh"] != "" {
+	m.Tell = func(_ context.Context, _ *Engine, told Hello) error { h = told; return nil }
+	if err := m.Apply("work"); err != nil || h.Tokens["gh"] != "" || len(h.Bucket.Network) != 0 {
 		t.Errorf("after the login was taken away: %v, %v", h.Tokens, err)
 	}
 	if got := allowed(); slices.Contains(got, "*.example.org:443") || len(got) != len(rules)-1 {
@@ -417,7 +420,17 @@ func TestWhatTheWallNeeds(t *testing.T) {
 		"ssh keys":        {func(s *sbxState) { s.Settings["ssh.agentForwardingEnabled"] = true }, "ssh.agentForwardingEnabled false"},
 		"browser":         {func(s *sbxState) { s.Settings["browser.enabled"] = "yes" }, "browser.enabled false"},
 		"unknown setting": {func(s *sbxState) { delete(s.Settings, "clipboard.imagePaste") }, "does not understand"},
-		"mcp servers":     {func(s *sbxState) { s.MCP = []map[string]any{{"name": "x"}} }, "MCP"},
+		"a rule for all allows some of http": {func(s *sbxState) {
+			s.Rules = append(s.Rules, sbxRule{Scope: "global", Type: "http", Decision: "allow", Status: "active", Resources: []string{"example.com"}})
+		}, "sbx policy reset"},
+		"an organization allows": {func(s *sbxState) {
+			s.Rules = append(s.Rules, sbxRule{Scope: "organization", Type: "network", Decision: "allow", Status: "active", Resources: []string{"**"}})
+		}, "sbx policy reset"},
+		"rules for files": {func(s *sbxState) {
+			s.Rules = append(s.Rules, sbxRule{Scope: "global", Type: "filesystem:read", Decision: "allow", Status: "active", Resources: []string{"**"}})
+		}, ""},
+		"claude in the browser": {func(s *sbxState) { s.Settings["claude.chrome"] = true }, "claude.chrome false"},
+		"mcp servers":           {func(s *sbxState) { s.MCP = []map[string]any{{"name": "x"}} }, "MCP"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -485,7 +498,10 @@ func TestStartsCutShortAndRemoval(t *testing.T) {
 	if err := m.Stop("work"); err != nil {
 		t.Fatal(err)
 	}
-	st := loadState(m.stateDir, "work")
+	st, err := loadState(m.stateDir, "work")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := f.p.Remove(ctx, Launch{Bucket: sbxBucket("work"), Files: m.Files("work"), State: &st}); err != nil {
 		t.Fatal(err)
 	}
@@ -501,7 +517,7 @@ func TestStartsCutShortAndRemoval(t *testing.T) {
 // sbx's proxy knows this computer by many names, and none of them is a host a
 // bucket can ask for.
 func TestThisComputerIsNoHost(t *testing.T) {
-	for _, h := range []string{"localhost", "a.localhost", "LOCALHOST:8080", "127.0.0.1", "127.1", "2130706433", "0x7f000001", "0", "0.0.0.0", "169.254.169.254",
+	for _, h := range []string{"127.0x1", "127.0x0.0.1:7777", "0177.0.0.1", "127.0.0.0x1", "localhost", "a.localhost", "LOCALHOST:8080", "127.0.0.1", "127.1", "2130706433", "0x7f000001", "0", "0.0.0.0", "169.254.169.254",
 		"host.docker.internal", "*.docker.internal", "*.internal", "*.localhost", "*.local", "gateway.docker.internal:3128"} {
 		if r, err := NetworkRule(h); err == nil {
 			t.Errorf("%s becomes the rule %s", h, r)
@@ -520,6 +536,267 @@ func TestThisComputerIsNoHost(t *testing.T) {
 	}
 	if _, _, err := rulesFor(b, sbxSecrets{}, nil); err == nil {
 		t.Errorf("%s is this computer and is let in", own)
+	}
+	if _, domain, ok := strings.Cut(strings.ToLower(own), "."); ok && !thisComputer("*."+domain) {
+		t.Errorf("*.%s holds this computer", domain)
+	}
+}
+
+func (f *fake) rules(name string) (out []string) {
+	for _, r := range f.state().Rules {
+		if r.Scope == "sandbox:"+name {
+			out = append(out, r.Resources...)
+		}
+	}
+	return out
+}
+
+// Whatever goes wrong while something is taken from a bucket, it does not go
+// on with it.
+func TestTakingAccessAway(t *testing.T) {
+	const open = "*.example.org:443"
+	for name, c := range map[string]struct {
+		wrong   func(*sbxState)
+		stopped bool
+	}{
+		"all is well":              {func(*sbxState) {}, false},
+		"a rule stays":             {func(s *sbxState) { s.Fail = "policy rm" }, true},
+		"a login stays":            {func(s *sbxState) { s.Fail = "secret rm" }, true},
+		"it cannot be seen":        {func(s *sbxState) { s.Fail = "policy ls" }, true},
+		"a login of all sandboxes": {func(s *sbxState) { s.Global = []string{"github"} }, true},
+		"an unknown one":           {func(s *sbxState) { s.Global = []string{"new-thing"} }, true},
+		"another login fails":      {func(s *sbxState) { s.Fail = "secret set-custom" }, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := fakeSbx(t)
+			m, _ := manage(t, f, map[string]string{"gh": "one", "gl": "two"})
+			if err := m.Create(sbxBucket("work")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.Start(context.Background(), "work"); err != nil {
+				t.Fatal(err)
+			}
+			b, _ := m.Get("work")
+			b.Network, b.Git.Identities = nil, b.Git.Identities[:1]
+			if err := m.Save(b); err != nil {
+				t.Fatal(err)
+			}
+			m.Prepare = func(_ context.Context, _ Bucket, h *Hello) error {
+				h.Tokens = map[string]string{"gh": "one"}
+				return nil
+			}
+			f.set(c.wrong)
+			err := m.Apply("work")
+			box := sandboxName(m.Files("work"), "work")
+			v := m.List()[1]
+			if c.stopped {
+				if err == nil || m.Engine("work") != nil || v.State != Failed || !strings.Contains(v.Error, "stopped") || f.state().Boxes[box].Status != "stopped" {
+					t.Errorf("%v; it is %s (%s), its machine %s", err, v.State, v.Error, f.state().Boxes[box].Status)
+				}
+			} else if err != nil || v.State != Awake {
+				t.Errorf("%v; it is %s", err, v.State)
+			}
+			// What could be closed is, whatever else went wrong.
+			fail := f.state().Fail
+			if slices.Contains(f.rules(box), open) && fail != "policy rm" && fail != "policy ls" {
+				t.Error("the host is still open")
+			}
+			if len(f.state().Boxes[box].Secrets) != 1 && fail != "secret rm" {
+				t.Errorf("logins left: %v", f.state().Boxes[box].Secrets)
+			}
+		})
+	}
+}
+
+// Something new that does not get through is said and tried again; the bucket
+// goes on with what it had.
+func TestSettingsThatComeLater(t *testing.T) {
+	f := fakeSbx(t)
+	m, _ := manage(t, f, map[string]string{"gh": "one"})
+	if err := m.Create(sbxBucket("work")); err != nil {
+		t.Fatal(err)
+	}
+	e, err := m.Start(context.Background(), "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := m.Get("work")
+	b.Network = append(b.Network, "new.example.net")
+	if err := m.Save(b); err != nil {
+		t.Fatal(err)
+	}
+	f.set(func(s *sbxState) { s.Fail = "policy allow" })
+	if err := m.Apply("work"); err == nil {
+		t.Error("nothing is said")
+	}
+	if v := m.List()[1]; v.State != Awake || !strings.Contains(v.Error, "not in force") {
+		t.Errorf("%s %q", v.State, v.Error)
+	}
+	f.set(func(s *sbxState) { s.Fail = "" })
+	m.Retry(e) // too soon
+	if v := m.List()[1]; v.Error == "" {
+		t.Error("tried again at once")
+	}
+	m.slot("work").late = time.Now().Add(-time.Second)
+	m.Retry(e)
+	if v := m.List()[1]; v.Error != "" || !slices.Contains(f.rules(sandboxName(m.Files("work"), "work")), "new.example.net:443") {
+		t.Errorf("tried again: %q", v.Error)
+	}
+}
+
+// Settings that change while a bucket starts hold when it is awake.
+func TestSettingsThatChangeDuringAStart(t *testing.T) {
+	f := fakeSbx(t)
+	m, _ := manage(t, f, map[string]string{"gh": "one"})
+	if err := m.Create(sbxBucket("work")); err != nil {
+		t.Fatal(err)
+	}
+	var told []Hello
+	m.Tell = func(_ context.Context, _ *Engine, h Hello) error { told = append(told, h); return nil }
+	m.Started = func(context.Context, *Engine) error {
+		b, _ := m.Get("work")
+		b.Network = nil
+		return errors.Join(m.Save(b), m.Apply("work"))
+	}
+	if _, err := m.Start(context.Background(), "work"); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(f.rules(sandboxName(m.Files("work"), "work")), "*.example.org:443") {
+		t.Error("the host is open")
+	}
+	if len(told) != 1 || len(told[0].Bucket.Network) != 0 {
+		t.Errorf("the engine was told %+v", told)
+	}
+}
+
+// sbx takes a rule without a sandbox for one of all of them.
+func TestNoRuleWithoutAMachine(t *testing.T) {
+	f := fakeSbx(t)
+	m, _ := manage(t, f, map[string]string{"gh": "one"})
+	if err := m.Create(sbxBucket("work")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Start(context.Background(), "work"); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"", "fride-other"} {
+		f.calls()
+		o := Launch{Bucket: sbxBucket("work"), Files: m.Files("work"), State: &State{Sandbox: name}}
+		if _, err := f.p.Ready(context.Background(), o); err == nil {
+			t.Errorf("ready with the machine %q", name)
+		}
+		if c := f.calls(); len(c) > 1 || c[0] != "" {
+			t.Errorf("sbx was called for %q: %v", name, c)
+		}
+	}
+	// A state that cannot be read is not that of a bucket without a machine.
+	if err := os.WriteFile(m.Files("work").state(), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.calls()
+	if err := m.Apply("work"); err == nil {
+		t.Error("settings applied without knowing the machine")
+	}
+	if c := f.calls(); len(c) > 1 || c[0] != "" {
+		t.Errorf("sbx was called: %v", c)
+	}
+	if err := m.Discard("work"); err == nil {
+		t.Error("removed without knowing its machine, which would stay")
+	}
+	if err := m.Stop("work"); err == nil || m.Engine("work") != nil {
+		t.Errorf("stopped: %v", err)
+	}
+	if _, err := m.Start(context.Background(), "work"); err == nil {
+		t.Error("started without knowing its machine")
+	}
+}
+
+// A bucket whose first start fails late still knows its machine, and one that
+// takes the name of an earlier bucket does not get that one's.
+func TestAMachineIsNobodyElses(t *testing.T) {
+	f := fakeSbx(t)
+	m, _ := manage(t, f, nil)
+	if err := m.Create(sbxBucket("work")); err != nil {
+		t.Fatal(err)
+	}
+	m.Started = func(context.Context, *Engine) error { return io.ErrUnexpectedEOF }
+	if _, err := m.Start(context.Background(), "work"); err == nil {
+		t.Fatal("started")
+	}
+	m.Started = nil
+	if err := m.Discard("work"); err != nil || len(f.state().Boxes) != 0 {
+		t.Errorf("discarded: %v, machines left: %d", err, len(f.state().Boxes))
+	}
+
+	f.set(func(s *sbxState) { s.Boxes = map[string]*fakeBox{sandboxName(m.Files("work"), "work"): {}} })
+	if err := m.Create(sbxBucket("work")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Start(context.Background(), "work"); err == nil || !strings.Contains(err.Error(), "did not make") {
+		t.Errorf("with another one's machine: %v", err)
+	}
+	if err := m.Discard("work"); err != nil || len(f.state().Boxes) != 1 {
+		t.Errorf("discarded: %v, machines left: %d", err, len(f.state().Boxes))
+	}
+}
+
+// Rules that come with Docker's kit cannot be removed. They may open a host,
+// but not all of them.
+func TestFixedRules(t *testing.T) {
+	f := fakeSbx(t)
+	m, _ := manage(t, f, nil)
+	if err := m.Create(sbxBucket("work")); err != nil {
+		t.Fatal(err)
+	}
+	fixed := func(host string) {
+		f.set(func(s *sbxState) {
+			s.Rules = append(s.Rules[:1:1], sbxRule{ID: "kit", Scope: "sandbox:" + sandboxName(m.Files("work"), "work"), Type: "network",
+				Decision: "allow", Status: "active", Resources: []string{host}})
+		})
+	}
+	for _, h := range []string{"**", "*:443", "localhost:80"} {
+		fixed(h)
+		if _, err := m.Start(context.Background(), "work"); err == nil {
+			t.Fatalf("started with a rule for %s", h)
+		}
+	}
+	fixed("docs.example.com:443")
+	if _, err := m.Start(context.Background(), "work"); err != nil {
+		t.Error(err)
+	}
+}
+
+// What a sandbox prints is not kept without end, neither in memory nor in the
+// log.
+func TestASandboxThatPrintsWithoutEnd(t *testing.T) {
+	f := fakeSbx(t)
+	if err := os.WriteFile(f.p.Bin, []byte("#!/bin/sh\nexec yes\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err := f.p.run(ctx, nil, "ls"); err == nil || !strings.Contains(err.Error(), "without end") {
+		t.Errorf("%v", err)
+	}
+
+	path := filepath.Join(t.TempDir(), "engine.log")
+	l, err := openLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	cmd := exec.Command("/bin/sh", "-c", `head -c 20000000 /dev/zero; head -c 20000000 /dev/zero >&2; echo; echo '{"proto":1,"addr":"x"}'; cat`)
+	p, err := launch(ctx, cmd, Hello{}, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Release()
+	<-p.Done
+	for _, n := range []string{path, path + ".1"} {
+		if fi, err := os.Stat(n); err != nil || fi.Size() > maxLog+1<<20 {
+			t.Errorf("%s: %v %v", n, fi, err)
+		}
 	}
 }
 

@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/Icewater1337/fride/internal/atomicfile"
+	"golang.org/x/sys/unix"
 )
 
 // ErrNone says that there is no value of that name.
@@ -72,10 +73,30 @@ func (v *Vault) load(bucket string) (file, error) {
 	return f, nil
 }
 
+// lock keeps this process and every other from changing the vaults, or making
+// their key, until unlock.
+func (v *Vault) lock() (unlock func(), err error) {
+	v.mu.Lock()
+	f, err := os.OpenFile(filepath.Join(v.dir, ".vault.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err == nil {
+		if err = unix.Flock(int(f.Fd()), unix.LOCK_EX); err != nil {
+			f.Close()
+		}
+	}
+	if err != nil {
+		v.mu.Unlock()
+		return nil, err
+	}
+	return func() { f.Close(); v.mu.Unlock() }, nil // closing ends the lock
+}
+
 // Set keeps value under name.
 func (v *Vault) Set(bucket, name string, value []byte) error {
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	unlock, err := v.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	f, err := v.load(bucket)
 	if err != nil {
 		return err
@@ -121,8 +142,11 @@ func (v *Vault) Get(bucket, name string) ([]byte, error) {
 
 // Remove forgets the value under name. One that is not there is fine.
 func (v *Vault) Remove(bucket, name string) error {
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	unlock, err := v.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	f, err := v.load(bucket)
 	if err != nil {
 		return err
@@ -166,36 +190,40 @@ func idOf(key []byte) string {
 // first secret.
 func (v *Vault) box(create bool) (cipher.AEAD, error) {
 	if v.key == nil {
-		want, err := os.ReadFile(v.mark())
+		b, err := os.ReadFile(v.mark())
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
 		}
-		key, err := v.keys.Load()
+		want := string(b)
+		key, err := v.keys.Load(want)
 		switch {
-		case errors.Is(err, ErrNone) && len(want) == 0 && create:
+		case errors.Is(err, ErrNone) && want == "" && create:
 			key = make([]byte, 32)
 			if _, err := rand.Read(key); err != nil {
 				return nil, err
 			}
-			if err := v.keys.Store(key); err != nil {
+			if err := v.keys.Store(idOf(key), key); err != nil {
 				return nil, fmt.Errorf("keeping the key for the buckets' secrets: %w", err)
 			}
+		case errors.Is(err, ErrNone) && want == "":
+			return nil, fmt.Errorf("%s is missing, which says what key the buckets' secrets were written with. "+
+				"Bring it back, or enter the secrets again", v.mark())
 		case errors.Is(err, ErrNone):
 			return nil, fmt.Errorf("the key for the buckets' secrets is gone from %s. Without it they cannot be read: "+
-				"bring it back, or remove %s and enter the secrets again", v.keys.Where(), v.mark())
+				"bring it back, or remove %s and enter the secrets again", v.keys.Where(want), v.mark())
 		case err != nil:
 			return nil, fmt.Errorf("the key for the buckets' secrets: %w", err)
 		}
 		if len(key) != 32 {
-			return nil, fmt.Errorf("what %s holds is not the key for the buckets' secrets", v.keys.Where())
+			return nil, fmt.Errorf("what %s holds is not the key for the buckets' secrets", v.keys.Where(want))
 		}
 		switch id := idOf(key); {
-		case len(want) == 0:
+		case want == "":
 			if err := atomicfile.Write(v.mark(), []byte(id), 0o600); err != nil {
 				return nil, err
 			}
-		case string(want) != id:
-			return nil, fmt.Errorf("the key in %s is not the one the buckets' secrets were written with", v.keys.Where())
+		case want != id:
+			return nil, fmt.Errorf("the key in %s is not the one the buckets' secrets were written with", v.keys.Where(want))
 		}
 		v.key = key
 	}

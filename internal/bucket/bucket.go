@@ -363,6 +363,8 @@ func NetworkRule(host string) (string, error) {
 	return name + ":" + port, nil
 }
 
+var numberRe = regexp.MustCompile(`^(0x[0-9a-f]*|[0-9]+)$`)
+
 // ownAddress reports whether a host names the computer FrIDE runs on: from a
 // sandbox that is where the front, the other buckets and everything else you
 // run listen.
@@ -376,9 +378,9 @@ func ownAddress(name string) bool {
 	if bare == "local" || bare == "internal" { // "*.internal" holds host.docker.internal
 		return true
 	}
-	// 127.1 and 2130706433 are 127.0.0.1 too, so what looks like a number has
-	// to be a whole address.
-	if strings.Trim(bare, "0123456789.") == "" || strings.HasPrefix(bare, "0x") {
+	// 127.1, 2130706433 and 127.0x1 are 127.0.0.1 too. A name whose last part
+	// is a number is read as an address, so it has to be a whole one.
+	if numberRe.MatchString(bare[strings.LastIndexByte(bare, '.')+1:]) {
 		ip, err := netip.ParseAddr(bare)
 		return err != nil || ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsMulticast()
 	}
@@ -392,8 +394,10 @@ func thisComputer(host string) bool {
 	if own, err := os.Hostname(); err == nil {
 		own = strings.ToLower(strings.TrimSuffix(own, "."))
 		short, _, _ := strings.Cut(own, ".")
-		if name == own || name == short || name == short+".local" {
-			return true
+		for _, n := range []string{own, short, short + ".local"} {
+			if covers(name, n) {
+				return true
+			}
 		}
 	}
 	addrs, _ := net.InterfaceAddrs()

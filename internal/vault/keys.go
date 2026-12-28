@@ -13,17 +13,18 @@ import (
 	"runtime"
 	"strings"
 	"time"
-
-	"github.com/Icewater1337/fride/internal/atomicfile"
 )
 
-// KeyStore is where the key of a vault is kept.
+// KeyStore is where the key of a vault is kept. id is the key's (idOf), "" while
+// the vault has none: it names the entry, so that a FrIDE folder that is moved
+// finds its key again.
 type KeyStore interface {
 	// Load is the key, ErrNone when there is none yet.
-	Load() ([]byte, error)
-	Store(key []byte) error
+	Load(id string) ([]byte, error)
+	// Store keeps a new key. It never replaces another.
+	Store(id string, key []byte) error
 	// Where names the place in a message.
-	Where() string
+	Where(id string) string
 }
 
 // KeyFileEnv names a file to keep the key in instead of the keychain.
@@ -31,13 +32,13 @@ const KeyFileEnv = "FRIDE_KEY_FILE"
 
 // DefaultKeys is where this computer keeps the key for the buckets in dir: the
 // file FRIDE_KEY_FILE names, else on a Mac the login keychain, else a file
-// beside the buckets. id tells one FrIDE folder's key from another's.
-func DefaultKeys(dir, id string) KeyStore {
+// beside the buckets.
+func DefaultKeys(dir string) KeyStore {
 	if f := os.Getenv(KeyFileEnv); f != "" {
 		return KeyFile(f)
 	}
 	if runtime.GOOS == "darwin" {
-		return Keychain{Account: id}
+		return Keychain{}
 	}
 	return KeyFile(filepath.Join(dir, ".key"))
 }
@@ -48,7 +49,7 @@ func DefaultKeys(dir, id string) KeyStore {
 type KeyFile string
 
 // Load reads the file.
-func (f KeyFile) Load() ([]byte, error) {
+func (f KeyFile) Load(string) ([]byte, error) {
 	b, err := os.ReadFile(string(f))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, ErrNone
@@ -59,17 +60,27 @@ func (f KeyFile) Load() ([]byte, error) {
 	return hex.DecodeString(strings.TrimSpace(string(b)))
 }
 
-// Store writes the file.
-func (f KeyFile) Store(key []byte) error {
-	return atomicfile.Write(string(f), []byte(hex.EncodeToString(key)+"\n"), 0o600)
+// Store writes the file, whole or not at all.
+func (f KeyFile) Store(_ string, key []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(string(f)), ".key-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.WriteString(hex.EncodeToString(key) + "\n")
+	if err = errors.Join(err, tmp.Sync(), tmp.Close()); err != nil {
+		return err
+	}
+	// Unlike a rename this fails when another process was quicker, whose key
+	// may be in use already.
+	return os.Link(tmp.Name(), string(f))
 }
 
 // Where is the file's path.
-func (f KeyFile) Where() string { return string(f) }
+func (f KeyFile) Where(string) string { return string(f) }
 
 // Keychain keeps the key in the Mac's login keychain.
 type Keychain struct {
-	Account string
 	// File is another keychain, "" for the login one.
 	File string
 }
@@ -77,12 +88,12 @@ type Keychain struct {
 const keychainService = "fride.buckets"
 
 // Where names the entry.
-func (k Keychain) Where() string {
-	return fmt.Sprintf("the keychain (%s, account %s)", keychainService, k.Account)
+func (k Keychain) Where(id string) string {
+	return fmt.Sprintf("the keychain (%s, account %s)", keychainService, id)
 }
 
-func (k Keychain) args(verb string, more ...string) []string {
-	a := append([]string{verb, "-s", keychainService, "-a", k.Account}, more...)
+func (k Keychain) args(verb, id string, more ...string) []string {
+	a := append([]string{verb, "-s", keychainService, "-a", id}, more...)
 	if k.File != "" {
 		a = append(a, k.File)
 	}
@@ -93,22 +104,25 @@ func (k Keychain) args(verb string, more ...string) []string {
 const errSecItemNotFound = 44
 
 // Load reads the entry.
-func (k Keychain) Load() ([]byte, error) {
-	out, err := security(nil, k.args("find-generic-password", "-w")...)
+func (k Keychain) Load(id string) ([]byte, error) {
+	if id == "" {
+		return nil, ErrNone
+	}
+	out, err := security(nil, k.args("find-generic-password", id, "-w")...)
 	var ee *exec.ExitError
 	if errors.As(err, &ee) && ee.ExitCode() == errSecItemNotFound {
 		return nil, ErrNone
 	}
 	if err != nil {
-		return nil, fmt.Errorf("reading %s: %w", k.Where(), err)
+		return nil, fmt.Errorf("reading %s: %w", k.Where(id), err)
 	}
 	return hex.DecodeString(strings.TrimSpace(string(out)))
 }
 
 // Store adds the entry. The command goes in on standard input, since what is
 // on a command line can be seen by everybody who lists processes.
-func (k Keychain) Store(key []byte) error {
-	args := k.args("add-generic-password", "-l", "FrIDE buckets", "-w", hex.EncodeToString(key))
+func (k Keychain) Store(id string, key []byte) error {
+	args := k.args("add-generic-password", id, "-l", "FrIDE buckets", "-w", hex.EncodeToString(key))
 	for i, a := range args {
 		if strings.ContainsAny(a, "\"\\\n") {
 			return fmt.Errorf("%q cannot name a keychain entry", a)
@@ -116,10 +130,10 @@ func (k Keychain) Store(key []byte) error {
 		args[i] = `"` + a + `"`
 	}
 	if _, err := security(strings.NewReader(strings.Join(args, " ")+"\n"), "-i"); err != nil {
-		return fmt.Errorf("writing %s: %w", k.Where(), err)
+		return fmt.Errorf("writing %s: %w", k.Where(id), err)
 	}
 	// security -i reports success for a command that failed.
-	got, err := k.Load()
+	got, err := k.Load(id)
 	if err == nil && !bytes.Equal(got, key) {
 		err = errors.New("another entry is there")
 	}

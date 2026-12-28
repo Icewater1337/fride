@@ -129,7 +129,8 @@ async function panelFetch(f, method, path, body, poll) {
   if (/[\\\x00-\x1f]/.test(path) || /\/(\.|%2e){1,2}(\/|$)/i.test(path.split(/[?#]/)[0])) {
     throw new Error('fride.api: the path leads elsewhere');
   }
-  if (panelsUI.confirmRisky && riskyPanelCall(method, path)) {
+  // A poll repeats what was allowed when the panel subscribed.
+  if (panelsUI.confirmRisky && !poll && riskyPanelCall(method, path)) {
     const ok = await ask({ title: `Panel “${panel}” wants to ${method} ${path}`,
       body: path === '/api/run' ? `It runs: ${body && body.cmd}` : 'This call can delete or change running work. Allow it?',
       ok: 'Allow', danger: true });

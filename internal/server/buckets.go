@@ -76,6 +76,10 @@ func (s *Server) EnableBuckets(m *bucket.Manager) {
 		// Before anybody uses it: the slots it must keep off.
 		return s.syncEngine(ctx, e)
 	}
+	m.Tell = func(ctx context.Context, e *bucket.Engine, h bucket.Hello) error {
+		r := s.buckets.remote(e)
+		return r.callCtx(ctx, r.client, "POST", "/engine/bucket", h, nil)
+	}
 	m.AskStop = func(ctx context.Context, e *bucket.Engine) error {
 		r := s.buckets.remote(e)
 		return r.callCtx(ctx, r.patient, "POST", "/engine/stop", nil, nil)
@@ -338,6 +342,7 @@ func (s *Server) lookAfter(e *bucket.Engine) {
 		return
 	}
 	b.askBoard(e, syncEvery)
+	b.m.Retry(e)
 	s.idleStop(e)
 }
 
@@ -691,11 +696,9 @@ func (s *Server) changeBucket(w http.ResponseWriter, r *http.Request, b bucket.B
 		writeErr(w, 400, err)
 		return
 	}
-	if e := s.buckets.m.Engine(id); e != nil {
-		if err := s.tellEngine(r.Context(), e); err != nil {
-			writeErr(w, 502, fmt.Errorf("saved, but the running bucket did not take it: %w", err))
-			return
-		}
+	if err := s.buckets.m.Apply(id); err != nil {
+		writeErr(w, 502, fmt.Errorf("saved, but the running bucket did not take it: %w", err))
+		return
 	}
 	v, _ := s.findBucket(id)
 	writeJSON(w, 200, v)
@@ -725,14 +728,4 @@ func patched(b bucket.Bucket, patch io.Reader) (bucket.Bucket, error) {
 	}
 	out.ID, out.RunsIn, out.Created = b.ID, b.RunsIn, b.Created
 	return out, nil
-}
-
-// tellEngine gives a running engine its bucket's settings and logins anew.
-func (s *Server) tellEngine(ctx context.Context, e *bucket.Engine) error {
-	hello, err := s.buckets.m.Hello(ctx, e.Bucket)
-	if err != nil {
-		return err
-	}
-	r := s.buckets.remote(e)
-	return r.callCtx(ctx, r.client, "POST", "/engine/bucket", hello, nil)
 }

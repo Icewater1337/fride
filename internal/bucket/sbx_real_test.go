@@ -113,11 +113,27 @@ func TestRealSandboxGuardsLogins(t *testing.T) {
 			t.Errorf("the server got %q, want %q", got, all)
 		}
 	}
+	// sbx says of a login what FrIDE compares it with. If not, every change of
+	// settings would take it away and give it back.
+	out, err := p.run(ctx, nil, "secret", "ls", "--sandbox", o.State.Sandbox, "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, ok := sbxSecretNames(out); !ok || len(s.Custom) != 1 || strings.Join(s.Custom[0].Targets, " ") != "localhost" {
+		t.Errorf("the sandbox's logins: %+v", s)
+	}
+	if out, err = p.run(ctx, nil, "policy", "ls", "--json"); err != nil {
+		t.Fatal(err)
+	}
+	rules, _ := sbxRules(out)
+	if _, drop, fixed := ruleChanges(rules, o.State.Sandbox, nil); len(drop) == 0 || len(fixed) > 0 {
+		t.Errorf("the sandbox's own rules: %d, and %v that cannot be removed", len(drop), fixed)
+	}
 	ask(first)
 	write(second)
 	ask(second)
 
-	out, err := p.exec(ctx, o.State.Sandbox, nil, `sudo grep -rlsF -e "$1" -e "$2" /home /root /etc /run /tmp /var/tmp || true
+	out, err = p.exec(ctx, o.State.Sandbox, nil, `sudo grep -rlsF -e "$1" -e "$2" /home /root /etc /run /tmp /var/tmp || true
 		sudo sh -c 'cat /proc/[0-9]*/environ' 2>/dev/null | tr '\0' '\n' | grep -F -e "$1" -e "$2" | grep -v '^_=' || true`, first, second)
 	if err != nil || len(bytes.TrimSpace(out)) > 0 {
 		t.Errorf("the token is in the sandbox: %v %s", err, out)
