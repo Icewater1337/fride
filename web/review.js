@@ -734,7 +734,7 @@ function rvThreadBox(t) {
 async function rvThreadPut(t, body) {
   const p = pin();
   let nt;
-  try { nt = await api.put(`${p.base}/tasks/${p.slug}/changes/threads/${t.id}`, body); }
+  try { nt = await api.put(`${p.base}/tasks/${p.slug}/changes/threads/${encodeURIComponent(t.id)}`, body); }
   catch (e) { toast(e.message); return; }
   if (stale(p)) return;
   if (body.send) {
@@ -1549,15 +1549,13 @@ document.addEventListener('keydown', e => {
 
 /* ------------------------------------------------------------------ the queue across tasks */
 
-// Every computer's open tasks with something to review: this one's, and in a
-// fleet each online peer's, through the node proxy.
+// Every place's open tasks with something to review: this FrIDE's, each online
+// computer's and each awake bucket's, through the node proxy.
 async function loadQueue() {
-  const nodes = [''];
-  if (state.fleet.enabled) for (const p of onlinePeers()) nodes.push(p.name);
-  const lists = await Promise.all(nodes.map(n =>
+  const lists = await Promise.all(everywhere().map(n =>
     api.get(`${nodeBase(n)}/review/queue`).then(items => items.map(it => ({ ...it, node: n }))).catch(() => [])));
   const rank = { you: 0, agent: 1, none: 2 };
-  const items = lists.flat().sort((a, b) => rank[a.turn] - rank[b.turn] || b.risk.score - a.risk.score);
+  const items = lists.flat().filter(it => inShownBucket(it.node)).sort((a, b) => rank[a.turn] - rank[b.turn] || b.risk.score - a.risk.score);
   renderQueue(items);
 }
 
@@ -1579,7 +1577,7 @@ function renderQueue(items) {
     row.appendChild(turn);
     const txt = el('div', 'txt');
     const ttl = el('div', 'ttl', it.name);
-    if (state.fleet.enabled) ttl.appendChild(el('span', 'dim', ' · ' + (isLocal(it.node) ? 'this computer' : it.node)));
+    for (const p of placePills(it.node)) ttl.append(' ', p);
     txt.appendChild(ttl);
     txt.appendChild(el('div', 'why', it.why));
     row.appendChild(txt);

@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,10 +28,12 @@ import (
 	"time"
 
 	"github.com/Icewater1337/fride/internal/agent"
+	"github.com/Icewater1337/fride/internal/bucket"
 	"github.com/Icewater1337/fride/internal/companion"
 	"github.com/Icewater1337/fride/internal/config"
 	"github.com/Icewater1337/fride/internal/doctor"
 	"github.com/Icewater1337/fride/internal/gitid"
+	"github.com/Icewater1337/fride/internal/handed"
 	"github.com/Icewater1337/fride/internal/journal"
 	"github.com/Icewater1337/fride/internal/review"
 	"github.com/Icewater1337/fride/internal/scan"
@@ -79,6 +82,7 @@ the stack. How the stack runs is described in config.json (see SETUP.md).
        [--branch <name>]
        [--git-identity <id|none>]       who it commits and pushes as (default: the
                                         identity of the first repo's host, else git.default)
+       [--bucket <bucket>]              make it in a bucket (needs a running fride serve)
   task ls                               list tasks
   task git-identity <task> <id|none>    switch identity; applies to sessions started after
   task profile <task> <name>            switch profile; applies at the next stack up
@@ -92,6 +96,10 @@ the stack. How the stack runs is described in config.json (see SETUP.md).
   task move <task> <computer> [--stack] [--no-agent]
                                         continue the task on another computer: branches,
                                         uncommitted work, decision log and conversation
+  task move <task> @<bucket> [--conversation] [--add-repos] [--stack] [--no-agent]
+                                        move it into a bucket; a copy stays 30 days.
+                                        --add-repos gives the bucket the repositories
+                                        it lacks
   task export <task> <file>            the task as one file (- for stdout): branches,
                                         uncommitted work, decision log, conversation
   task import <file> [--as <id>]        land an exported task here in a fresh workspace;
@@ -189,6 +197,20 @@ the stack. How the stack runs is described in config.json (see SETUP.md).
   git credential <id> get               git's credential helper for an identity; set by
                                         FrIDE in a task's environment, not run by hand
 
+  bucket [list]                         the buckets: sets of tasks with an environment,
+                                        logins and secrets of their own (docs/BUCKETS.md)
+  bucket new [<name>] [--help]          make one; it asks for the git login, who commits
+                                        there and the repositories
+  bucket start|stop <bucket>            wake it, or put it to sleep
+  bucket sign-in <bucket> [<login>]     sign in at its git server again;
+                                        --add signs in at another one
+  bucket secret <bucket> [set|rm …]     what its agents need beside the git logins:
+                                        variables, files, agent logins, SSH keys;
+                                        --help lists the kinds
+  bucket delete <bucket>                asks for its name; a copy stays 30 days
+  bucket restore <deleted>              bring a deleted one back (bucket list names it)
+                                        (all of them talk to a running fride serve)
+
   version
   update                                replace this binary with the latest release
 
@@ -206,9 +228,22 @@ func main() {
 	// `serve --help` starting a server is not what anyone meant.
 	for _, a := range os.Args[2:] {
 		if a == "-h" || a == "--help" {
+			if len(os.Args) > 2 && os.Args[1] == "bucket" && os.Args[2] == "new" {
+				fmt.Println(bucketNewUsage)
+				return
+			}
 			fmt.Print(helpText)
 			return
 		}
+	}
+	if os.Args[1] == "serve" && slices.Contains(os.Args[2:], "--engine") {
+		// Internal: a bucket's engine, started by a front (docs/BUCKETS.md). Its
+		// home may not exist yet, so before config.json is read.
+		if err := server.RunEngine(os.Stdin, os.Stdout, version); err != nil {
+			fmt.Fprintln(os.Stderr, "error: "+err.Error())
+			os.Exit(1)
+		}
+		return
 	}
 	cfg := config.Default()
 
@@ -246,6 +281,9 @@ func main() {
 		return
 	case "git":
 		cmdGit(cfg, os.Args[2:])
+		return
+	case "bucket":
+		cmdBucket(cfg, os.Args[2:])
 		return
 	}
 	requireConfig(cfg, os.Args[1])
@@ -429,6 +467,16 @@ func cmdServe(cfg *config.Config, st *store.Store, args []string) {
 			filepath.Join(cfg.StateDir, "config.json"))
 	}
 	srv := server.New(cfg, st, term.NewManager(), sub, port)
+	// In every mode: a bucket is reached over a connection of its own, not
+	// over the fleet's. Without them FrIDE is what it was before.
+	if m, keep, err := openBuckets(cfg); err != nil {
+		fmt.Printf("note: no buckets — %v\n", err)
+	} else {
+		srv.EnableBuckets(m, keep)
+		if !m.Owner() {
+			fmt.Printf("note: %v\n", bucket.ErrNotOwner)
+		}
+	}
 	mode := serveMode(cfg, args, os.Getenv)
 	if mode.companion {
 		// The companion takes over what fleet mode does — placement, moves —
@@ -443,16 +491,29 @@ func cmdServe(cfg *config.Config, st *store.Store, args []string) {
 	}
 	if mode.fleet {
 		joinFleet(cfg, srv, mode.name)
-		// Leave the fleet properly on Ctrl-C or a stop signal: an ephemeral
-		// node logs out, so it disappears from the tailnet at once.
-		sig := make(chan os.Signal, 1)
-		signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
-		go func() {
-			<-sig
-			srv.StopFleet()
-			os.Exit(0)
-		}()
 	}
+	// On Ctrl-C or a stop signal the buckets' engines end in good order, and
+	// the fleet is left properly: an ephemeral node logs out, so it disappears
+	// from the tailnet at once.
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGTERM)
+	// A shell starts `fride serve &` with Ctrl-C ignored, which is to stay so.
+	if !signal.Ignored(os.Interrupt) {
+		signal.Notify(sig, os.Interrupt)
+	}
+	go func() {
+		got := <-sig
+		srv.StopBuckets()
+		srv.StopFleet()
+		if mode.fleet {
+			os.Exit(0)
+		}
+		// Ends the way it would have without this handler.
+		signal.Reset(got)
+		_ = syscall.Kill(os.Getpid(), got.(syscall.Signal))
+		time.Sleep(time.Second) // the signal is on its way
+		os.Exit(128 + int(got.(syscall.Signal)))
+	}()
 	check(srv.Listen(port))
 }
 
@@ -681,15 +742,24 @@ func cmdTask(cfg *config.Config, st *store.Store, args []string) {
 	}
 	switch args[0] {
 	case "new":
-		if len(args) < 2 {
-			check(fmt.Errorf("usage: fride task new <name> [<repo>[:<baseref>]...] [--profile <name>] [--agent claude|antigravity|codex] [--branch <name>] [--git-identity <id|none>]"))
-		}
-		name := args[1]
-		rest := args[2:]
-		profile, rest := flagValue(rest, "--profile")
+		const usage = ("usage: fride task new <name> [<repo>[:<baseref>]...] [--profile <name>] [--agent claude|antigravity|codex] [--branch <name>] [--git-identity <id|none>] [--bucket <bucket>]")
+		profile, rest := flagValue(args[1:], "--profile")
 		identity, rest := flagValue(rest, "--git-identity")
 		chosen, rest := flagValue(rest, "--agent")
 		branch, rest := flagValue(rest, "--branch")
+		in, more := flagValue(rest, "--bucket")
+		if in == "" && len(more) != len(rest) {
+			check(errors.New("--bucket needs the name of a bucket")) // an empty variable must not mean "no wall"
+		}
+		if len(more) == 0 || strings.HasPrefix(more[0], "-") {
+			check(errors.New(usage))
+		}
+		name, rest := more[0], more[1:]
+		if in != "" && in != bucket.Default {
+			taskInBucket(in, map[string]any{"name": name, "profile": profile, "gitIdentity": identity,
+				"agent": chosen, "branch": branch}, rest)
+			return
+		}
 		if chosen == "" {
 			// The one the last task used, so the CLI and the New task dialog
 			// remember the same choice.
@@ -1090,7 +1160,14 @@ func cmdStack(cfg *config.Config, st *store.Store, args []string) {
 		if ideList != "" {
 			viaIDE = strings.Split(ideList, ",")
 		}
-		s, err := stack.Up(cfg, t.Slug, stack.UpOptions{ViaIDE: viaIDE, Force: force})
+		s, err := &stack.Status{}, error(nil)
+		if handed.Others(t.Slug) {
+			// This terminal has another task's secrets. The bucket's engine
+			// starts the stack with its own.
+			err = serverCall("POST", "/api/tasks/"+t.Slug+"/stack/up", map[string]any{"viaIde": viaIDE, "force": force}, s, 10*time.Minute)
+		} else {
+			s, err = stack.Up(cfg, t.Slug, stack.UpOptions{ViaIDE: viaIDE, Force: force})
+		}
 		var noMem stack.ErrNoMemory
 		if errors.As(err, &noMem) {
 			check(fmt.Errorf("%w\nstart it anyway with --force", err))
@@ -1262,6 +1339,9 @@ func cmdInfra(cfg *config.Config, st *store.Store, args []string) {
 		}
 		w.Flush()
 	case "up":
+		if handed.Others(t.Slug) {
+			check(fmt.Errorf("this terminal has the secrets of something else in the bucket, and the containers of %s would get those; `fride stack up %s` starts them with its own", t.Slug, t.Slug))
+		}
 		res, warnings, err := stack.InfraUp(cfg, t.Slug)
 		check(err)
 		for _, r := range res {

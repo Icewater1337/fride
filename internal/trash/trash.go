@@ -36,6 +36,7 @@ import (
 	"github.com/Icewater1337/fride/internal/agent"
 	"github.com/Icewater1337/fride/internal/atomicfile"
 	"github.com/Icewater1337/fride/internal/config"
+	"github.com/Icewater1337/fride/internal/handed"
 	"github.com/Icewater1337/fride/internal/journal"
 	"github.com/Icewater1337/fride/internal/move"
 	"github.com/Icewater1337/fride/internal/review"
@@ -115,7 +116,10 @@ type Entry struct {
 	// Partial: the delete stopped part-way. The task is still there, and
 	// this entry keeps the uncommitted work of the repositories the delete
 	// did remove.
-	Partial     bool         `json:"partial,omitempty"`
+	Partial bool `json:"partial,omitempty"`
+	// MovedTo: the task was not deleted but moved into this bucket. The entry
+	// is the copy that stayed.
+	MovedTo     string       `json:"movedTo,omitempty"`
 	Repos       []Repo       `json:"repos"`
 	Root        []File       `json:"root,omitempty"`
 	Transcripts []Transcript `json:"transcripts,omitempty"`
@@ -212,7 +216,7 @@ func Save(cfg *config.Config, t *store.Task) (*Entry, error) {
 		}
 		e.Repos = append(e.Repos, rp)
 	}
-	root, err := rootFiles(ws, skip, &left)
+	root, err := rootFiles(ws, skip, handed.Paths(cfg.StateDir), &left)
 	if err != nil {
 		return nil, fmt.Errorf("the workspace's own files: %w", err)
 	}
@@ -279,6 +283,12 @@ func Save(cfg *config.Config, t *store.Task) (*Entry, error) {
 	}
 	done = true
 	return e, nil
+}
+
+// Moved notes that the entry is what a task left that went to another bucket.
+func (e *Entry) Moved(cfg *config.Config, to string) error {
+	e.MovedTo = to
+	return e.write(cfg)
 }
 
 func (e *Entry) write(cfg *config.Config) error {
@@ -412,7 +422,7 @@ func mb(n int64) string { return fmt.Sprintf("%d MB", (n+(1<<20)-1)>>20) }
 // and the sidecar. A folder at the top that is a repository of its own (one no
 // longer configured) is left out: deleting the task keeps it anyway. Symlinks
 // and special files are not data, and not kept.
-func rootFiles(ws string, skip map[string]bool, left *int64) ([]File, error) {
+func rootFiles(ws string, skip, secret map[string]bool, left *int64) ([]File, error) {
 	var out []File
 	err := filepath.WalkDir(ws, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -433,7 +443,7 @@ func rootFiles(ws string, skip map[string]bool, left *int64) ([]File, error) {
 			}
 			return nil
 		}
-		if !d.Type().IsRegular() {
+		if !d.Type().IsRegular() || secret[p] {
 			return nil
 		}
 		fi, err := d.Info()

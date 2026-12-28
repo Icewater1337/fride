@@ -47,6 +47,7 @@ import (
 	"github.com/Icewater1337/fride/internal/atomicfile"
 	"github.com/Icewater1337/fride/internal/config"
 	"github.com/Icewater1337/fride/internal/gitid"
+	"github.com/Icewater1337/fride/internal/handed"
 	"github.com/Icewater1337/fride/internal/ide"
 	"github.com/Icewater1337/fride/internal/infra"
 	"github.com/Icewater1337/fride/internal/mem"
@@ -182,6 +183,7 @@ func Up(cfg *config.Config, slug string, opt UpOptions) (*Status, error) {
 	if !running && cfg.Settings != nil && cfg.Settings.RebaseOnUp {
 		warnings = append(warnings, rebaseBranches(cfg, slug, opts)...)
 	}
+	handed.Place(slug) // before FrIDE writes files of its own there
 	// The services read the copied files (secrets) when they start: a key set
 	// in another workspace since, or at home, has to be there first.
 	refreshed, notes := workspace.RefreshCopies(cfg, slug)
@@ -302,6 +304,7 @@ func rebaseBranches(cfg *config.Config, slug string, o TaskOpts) []string {
 	if err != nil {
 		return []string{"not rebased: " + err.Error()}
 	}
+	env = handed.Again(handed.Add(env, slug))
 	var notes []string
 	for _, r := range o.Repos {
 		dir := cfg.RepoDir(slug, r.Name)
@@ -352,6 +355,7 @@ func (p *Plan) applyFiles(r *Resolved) ([]string, error) {
 				return warnings, err
 			}
 		}
+		path = handed.Through(p.cfg.StateDir, path)
 		keys := make([]string, 0, len(r.Spec.Files[f]))
 		for k := range r.Spec.Files[f] {
 			keys = append(keys, k)
@@ -425,7 +429,7 @@ func spawn(cfg *config.Config, p *Plan, r *Resolved) (string, error) {
 	cmd := exec.Command(self, "_run", p.Slug, r.Name)
 	cmd.Dir = r.Dir
 	cmd.Stdout, cmd.Stderr = lf, lf
-	cmd.Env = append(os.Environ(), "FRIDE_HOME="+cfg.StateDir)
+	cmd.Env = append(handed.Add(os.Environ(), p.Slug), "FRIDE_HOME="+cfg.StateDir)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // own group, so stop can signal the whole tree
 	if err := cmd.Start(); err != nil {
 		return "", err
@@ -523,6 +527,9 @@ func runStop(cfg *config.Config, slug string, s recordedService) error {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, Shell(), "-c", s.Stop)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = s.Dir, log, log
+	if env := handed.Add(nil, slug); env != nil {
+		cmd.Env = append(append(os.Environ(), "PWD="+s.Dir), env...)
+	}
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("%v (its output is in `fride stack logs %s %s`)", err, slug, s.Name)
 	}

@@ -1,28 +1,46 @@
 /* FrIDE UI. Vanilla JS on purpose: no build step, so the Go binary is the
    only thing you have to run. */
 
+// addr refuses an address with a step upwards in it. Ids and names from a
+// bucket or another computer become part of addresses, and the browser
+// resolves "..": one that holds some would leave the place it came from and
+// reach another's tasks.
+function addr(u) {
+  const p = String(u).split(/[?#]/)[0];
+  if (/[\\\x00-\x1f]/.test(p) || p.split('/').some(s => /^(\.|%2e){1,2}$/i.test(s))) {
+    throw new Error('Refused an address that leads elsewhere: ' + p);
+  }
+  return u;
+}
+
 const api = {
-  async get(u) { return handle(await fetch(u)); },
+  async get(u) { return handle(await fetch(addr(u))); },
   async post(u, body) {
-    return handle(await fetch(u, {
+    return handle(await fetch(addr(u), {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body)
     }));
   },
   async put(u, body) {
-    return handle(await fetch(u, {
+    return handle(await fetch(addr(u), {
       method: 'PUT', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
     }));
   },
-  async del(u) { return handle(await fetch(u, { method: 'DELETE' })); },
+  async patch(u, body) {
+    return handle(await fetch(addr(u), {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    }));
+  },
+  async del(u) { return handle(await fetch(addr(u), { method: 'DELETE' })); },
 };
 
 async function handle(res) {
   const txt = await res.text();
   let data = null;
   try { data = txt ? JSON.parse(txt) : null; } catch { data = { error: txt }; }
-  if (!res.ok) { const e = new Error((data && data.error) || res.statusText); e.data = data; throw e; }
+  if (!res.ok) { const e = new Error((data && data.error) || res.statusText); e.data = data; e.status = res.status; throw e; }
   return data;
 }
 
@@ -149,6 +167,7 @@ function ask({ title, body, ok = 'OK', danger = false, icon: ic }) {
     const done = v => {
       pop.classList.add('hidden');
       okb.onclick = cancel.onclick = null;
+      b.replaceChildren(); // a token may be typed in there
       if (before && before.focus) before.focus();
       resolve(v);
     };
@@ -215,7 +234,9 @@ function showMenu(anchor, { title, items }) {
     b.setAttribute('role', 'menuitem');
     b.appendChild(icon(it.icon || 'check', it.icon || it.checked ? '' : 'blank'));
     const tx = el('div', 'mtext');
-    tx.appendChild(el('div', null, it.label));
+    const name = el('div', null, it.label);
+    if (it.dot) name.prepend(bucketDot(it.dot), ' ');
+    tx.appendChild(name);
     if (it.detail) tx.appendChild(el('small', null, it.detail));
     b.appendChild(tx);
     b.disabled = !!it.disabled;
@@ -251,8 +272,9 @@ window.addEventListener('resize', closeMenu);
 
 /* ------------------------------------------------------------------ fleet */
 
-// A task lives on one computer; its API is reached through this computer's
-// server, which forwards to the owner. '' or this computer's own name means here.
+// A task lives at one address: a computer of the fleet, or a bucket here
+// ("@work", buckets.js). Its API is reached through this computer's server,
+// which forwards to the owner. '' or this computer's own name means here.
 function isLocal(node) { return !node || node === state.fleet.self; }
 function nodeBase(node) { return isLocal(node) ? '/api' : '/api/node/' + encodeURIComponent(node); }
 function tb() { return nodeBase(state.currentNode); }
@@ -263,6 +285,7 @@ function taskCfg() {
 }
 
 async function loadFleet() {
+  await loadBuckets();
   try { state.fleet = Object.assign({ peers: [], mirrors: [], state: {} }, await api.get('/api/fleet')); }
   catch { state.fleet = { enabled: false, self: '', peers: [], mirrors: [], state: {} }; }
   $('#nav-computers').classList.toggle('hidden', !state.fleet.enabled);
@@ -299,6 +322,7 @@ function showView(name) {
   $('#nav-instances').classList.toggle('active', name === 'instances');
   $('#nav-settings').classList.toggle('active', name === 'settings');
   $('#nav-computers').classList.toggle('active', name === 'computers');
+  $('#bucket-pick').classList.toggle('on', name === 'buckets');
   if (name !== 'panel' && typeof leavePanel === 'function') leavePanel();
 }
 
@@ -334,9 +358,9 @@ function renderSwitcher() {
   const host = $('#switcher');
   // Only what is being worked on: open tasks wait on the board, done ones are
   // finished, and a long rail of either buries the few that matter.
-  const live = state.tasks.filter(t => t.status === 'in_progress' && !t.hidden);
+  const live = state.tasks.filter(t => t.status === 'in_progress' && !t.hidden && inShownBucket(t.node));
   const key = JSON.stringify([state.current, state.currentNode, live.map(t =>
-    [t.slug, t.node, t.name, t.status, unread(t), !!(t.stack && t.stack.up)])]);
+    [t.slug, t.node, t.name, t.status, unread(t), !!(t.stack && t.stack.up), t.asleep, bucketOf(t.node).color])]);
   if (key === state.switcherKey) return;
   state.switcherKey = key;
   host.innerHTML = '';
@@ -350,12 +374,14 @@ function renderSwitcher() {
     const here = t.slug === state.current && (isLocal(t.node) ? isLocal(state.currentNode) : t.node === state.currentNode);
     const up = !!(t.stack && t.stack.up);
     const n = unread(t);
-    const item = el('button', 'rail-item' + (here ? ' active' : ''));
+    const item = el('button', 'rail-item' + (here ? ' active' : '') + (t.asleep ? ' asleep' : ''));
     if (here) item.setAttribute('aria-current', 'page');
     item.appendChild(el('span', 'dot ' + (up ? 'stack' : 'off')));
+    if (manyBuckets() && isBucket(t.node)) item.appendChild(bucketDot(bucketOf(t.node)));
     item.appendChild(el('span', 'rail-name', t.name));
     if (n) item.appendChild(el('span', 'rail-n', String(n)));
-    item.title = t.name + ' — ' + (n ? waitingFor(n) : up ? 'stack running' : t.status.replace('_', ' '));
+    item.title = t.name + ' — ' + (n ? waitingFor(n) : up ? 'stack running' : t.status.replace('_', ' '))
+      + (manyBuckets() && isBucket(t.node) ? `, in ${placeName(t.node)}${t.asleep ? ' (asleep)' : ''}` : '');
     item.addEventListener('click', () => openTask(t.slug, t.node));
     host.appendChild(item);
   }
@@ -377,7 +403,9 @@ async function refreshTasks() {
 // cards every few seconds dropped the card being dragged out from under the
 // pointer and flickered every hover.
 function renderColumns(tasks, force) {
-  const key = JSON.stringify([state.showHidden, state.fleet.enabled, state.fleet.self, tasks]);
+  tasks = tasks.filter(t => inShownBucket(t.node));
+  const key = JSON.stringify([state.showHidden, state.fleet.enabled, state.fleet.self, tasks, buckets.show,
+    buckets.list.map(b => [b.id, b.label, b.color, b.runs_in])]);
   if (!force && (state.dragging || key === state.boardKey)) return;
   state.boardKey = key;
   const hidden = tasks.filter(t => t.hidden);
@@ -395,7 +423,10 @@ function renderColumns(tasks, force) {
     // work through rather than hunting them among the visible ones.
     const items = tasks.filter(t => t.status === s && (state.showHidden ? t.hidden : !t.hidden));
     $('#count-' + s).textContent = items.length;
-    for (const t of items) col.appendChild(card(t));
+    for (const t of items) {
+      // One task that cannot be drawn is one card missing, not the board.
+      try { col.appendChild(card(t)); } catch (e) { console.error('task ' + t.slug, e); }
+    }
     if (!items.length) col.appendChild(emptyColumn(s, visible.length));
   }
 }
@@ -440,7 +471,7 @@ function prRow(t) {
   const many = (t.repos || []).length > 1;
   for (const p of t.prs) {
     // The URL comes from the forge; anything but a web link is shown, not followed.
-    const link = /^https?:\/\//.test(p.url || '');
+    const link = webLink(p.url);
     const b = el(link ? 'a' : 'span', 'pr ' + prTone(p), prLabel(p, many));
     b.title = (p.repo ? p.repo + ': ' : '') + p.summary;
     if (link) {
@@ -470,7 +501,7 @@ function emptyColumn(status, visibleCount) {
 }
 
 async function loadBoard() {
-  state.tasks = await api.get('/api/fleet/tasks');
+  [state.tasks] = await Promise.all([api.get('/api/fleet/tasks'), loadBuckets()]);
   renderSwitcher();
   renderColumns(state.tasks, true);
   // Cached server-side, so this is a local round-trip unless the probe is stale.
@@ -478,7 +509,7 @@ async function loadBoard() {
 }
 
 function card(t) {
-  const c = el('div', 'card' + (t.hidden ? ' hidden-task' : ''));
+  const c = el('div', 'card' + (t.hidden ? ' hidden-task' : '') + (t.asleep ? ' asleep' : ''));
   c.draggable = true;
   c.tabIndex = 0;
   c.setAttribute('role', 'button');
@@ -497,7 +528,10 @@ function card(t) {
   hb.addEventListener('click', async ev => {
     ev.stopPropagation();
     hb.disabled = true;
-    try { await api.put(`${nodeBase(t.node)}/tasks/${t.slug}/hidden`, { hidden: !t.hidden }); }
+    try {
+      await wake(t.node);
+      await api.put(`${nodeBase(t.node)}/tasks/${t.slug}/hidden`, { hidden: !t.hidden });
+    }
     catch (e) { toast(e.message); }
     await loadBoard();
   });
@@ -512,11 +546,11 @@ function card(t) {
   c.appendChild(top);
 
   const meta = el('div', 'meta');
-  if (state.fleet.enabled) {
-    const n = el('span', 'pill node' + (isLocal(t.node) ? ' here' : ''));
-    n.appendChild(icon('monitor'));
-    n.appendChild(document.createTextNode(isLocal(t.node) ? 'this computer' : t.node));
-    meta.appendChild(n);
+  meta.append(...placePills(t.node));
+  if (t.asleep) {
+    const z = el('span', 'pill', 'asleep');
+    z.title = 'Its bucket is asleep: this is how the task was when it was last awake. Opening it wakes the bucket.';
+    meta.appendChild(z);
   }
   for (const r of (t.repos || [])) meta.appendChild(el('span', 'pill', r.name));
   // Work the agent found but left for another task: on the card, so it is
@@ -533,7 +567,7 @@ function card(t) {
 
   if (t.stack && t.stack.up) {
     const foot = el('div', 'card-foot');
-    const run = el(t.stack.entryUrl && isLocal(t.node) ? 'a' : 'span', 'run');
+    const run = el(webLink(t.stack.entryUrl) && stackHere(t.node) ? 'a' : 'span', 'run');
     run.appendChild(el('span', 'dot stack'));
     run.appendChild(el('span', null, t.stack.entryUrl
       ? t.stack.entryUrl.replace(/^https?:\/\//, '')
@@ -595,6 +629,7 @@ for (const col of document.querySelectorAll('.column')) {
 
 async function setStatus(slug, status, node) {
   try {
+    await wake(node);
     const v = await api.put(`${nodeBase(node)}/tasks/${slug}/status`, { status });
     if (v && v.evidenceWarning) toast(v.evidenceWarning, 'info');
   }
@@ -644,6 +679,13 @@ async function openTask(slug, node) {
   showView('task');
   renderSwitcher();
   const p = pin();
+  try { await wake(p.node); } catch (e) {
+    if (stale(p)) return;
+    toast(`Could not start the bucket ${placeName(p.node)}: ${e.message}`);
+    await goBoard();
+    return;
+  }
+  if (stale(p)) return;
   state.taskConfig = isLocal(p.node) ? null
     : await api.get(p.base + '/config').catch(() => null);
   if (stale(p)) return;
@@ -787,12 +829,15 @@ function renderStack(s) {
     entry.appendChild(el('div', 'warn', s.error));
   } else if (!s || !s.k) {
     entry.appendChild(el('span', 'hint', 'Not running — press Start.'));
-  } else if (s.entryUrl && !isLocal(state.currentNode)) {
-    // The stack runs on another computer. Its URLs name that computer's
-    // localhost; "Open here" serves the same ports on this one's.
+  } else if (s.entryUrl && !webLink(s.entryUrl)) {
+    entry.appendChild(el('span', 'hint', s.entryUrl));
+  } else if (s.entryUrl && !stackHere(state.currentNode)) {
+    // The stack runs on another computer, or behind a bucket's wall. Its URLs
+    // name that place's localhost; "Open here" serves the same ports on this
+    // computer's.
     const node = state.currentNode, slug = state.current;
     if (mirroredHere(node, slug)) {
-      entry.appendChild(entryLink(s.entryUrl, 'served from ' + node));
+      entry.appendChild(entryLink(s.entryUrl, 'served from ' + placeName(node)));
       const stop = el('button', 'mini', 'stop opening here');
       stop.addEventListener('click', async () => {
         try { await api.del(`/api/fleet/mirror?node=${encodeURIComponent(node)}&task=${encodeURIComponent(slug)}`); }
@@ -803,7 +848,7 @@ function renderStack(s) {
       entry.appendChild(stop);
     } else {
       const open = el('button', 'primary mini', 'Open here');
-      open.title = `Serve this stack's ports on this computer's localhost, so ${s.entryUrl} works here as it does on ${node}`;
+      open.title = `Serve this stack's ports on this computer's localhost, so ${s.entryUrl} works here as it does ${isBucket(node) ? 'in' : 'on'} ${placeName(node)}`;
       open.addEventListener('click', async () => {
         open.disabled = true;
         try {
@@ -811,11 +856,11 @@ function renderStack(s) {
           if (r.problems && r.problems.length) toast('Some ports could not be opened here:\n' + r.problems.join('\n'));
           await loadFleet();
           renderStack(s);
-          if (r.entryUrl) window.open(r.entryUrl, '_blank');
+          if (webLink(r.entryUrl)) window.open(r.entryUrl, '_blank');
         } catch (e) { toast(e.message); open.disabled = false; }
       });
       entry.appendChild(open);
-      entry.appendChild(el('span', 'hint', `running on ${node}`));
+      entry.appendChild(el('span', 'hint', `running ${isBucket(node) ? 'in' : 'on'} ${placeName(node)}`));
     }
   } else if (s.entryUrl) {
     entry.appendChild(entryLink(s.entryUrl, 'open the app'));
@@ -858,6 +903,10 @@ function renderStack(s) {
   for (const w of (s && s.warnings) || []) warns.appendChild(el('div', 'warn', w));
 }
 
+// webLink: an address that may become a link. One from elsewhere can hold
+// anything, and javascript: would run in this page.
+function webLink(url) { return /^https?:\/\//i.test(url || ''); }
+
 function entryLink(url, what) {
   const a = el('a', 'entrylink');
   a.href = url; a.target = '_blank';
@@ -871,17 +920,27 @@ function entryLink(url, what) {
 function renderNodeBadge(t) {
   const badge = $('#task-node-badge');
   const mv = $('#btn-move');
-  const on = state.fleet.enabled;
-  badge.classList.toggle('hidden', !on);
+  const node = state.currentNode;
+  badge.classList.toggle('hidden', !state.fleet.enabled && !manyBuckets());
   badge.innerHTML = '';
-  badge.appendChild(icon('monitor'));
-  badge.appendChild(el('span', null, isLocal(state.currentNode) ? (state.fleet.self || 'this computer') : state.currentNode));
-  badge.classList.toggle('remote', !isLocal(state.currentNode));
-  mv.classList.toggle('hidden', !on || moveTargets().length === 0);
+  if (manyBuckets() && (isBucket(node) || isLocal(node))) {
+    badge.appendChild(bucketDot(bucketOf(node)));
+    badge.appendChild(el('span', null, bucketOf(node).label));
+    badge.title = 'The bucket this task is in';
+  } else {
+    badge.appendChild(icon('monitor'));
+    badge.appendChild(el('span', null, isLocal(node) ? (state.fleet.self || 'this computer') : node));
+    badge.title = 'The computer this task lives on';
+  }
+  badge.classList.toggle('remote', !isLocal(node) && !isBucket(node));
+  mv.classList.toggle('hidden', !state.fleet.enabled || moveTargets().length === 0);
+  // Out of "default" into a bucket; the other ways are not there yet.
+  $('#btn-bucket').classList.toggle('hidden', !isLocal(node) || !otherBuckets().length);
 }
 
 // Where the open task can go: every online computer but the one it is on.
 function moveTargets() {
+  if (isBucket(state.currentNode)) return [];
   const out = onlinePeers().map(p => p.name).filter(n => n !== state.currentNode);
   if (!isLocal(state.currentNode)) out.unshift(state.fleet.self);
   return out;
@@ -1383,7 +1442,7 @@ function attachTerm(sess, p = pin()) {
       if (!first.done) selectTerm(first.value);
     }
     updateTermEmpty();
-    try { await api.del(`${p.base}/tasks/${p.slug}/terminals/${sess.id}`); }
+    try { await api.del(`${p.base}/tasks/${p.slug}/terminals/${encodeURIComponent(sess.id)}`); }
     catch (e) { toast('Closing the session: ' + e.message); }
     state.closing.delete(sess.id);
     renderResumable(p).catch(() => {});
@@ -1428,7 +1487,7 @@ function startRename(tab, sess, p = pin()) {
     tab.replaceChild(span, input);
     if (!commit || !next || next === current) return;
     try {
-      await api.put(`${p.base}/tasks/${p.slug}/terminals/${sess.id}`, { title: next });
+      await api.put(`${p.base}/tasks/${p.slug}/terminals/${encodeURIComponent(sess.id)}`, { title: next });
       sess.title = next;
     } catch (e) {
       span.textContent = current;   // server rejected it — do not lie in the UI
@@ -1848,6 +1907,7 @@ async function deleteTask(t, done) {
   // repo and would run on every refresh. Fetch it for this one task instead, so
   // the confirmation can name what is about to be lost.
   let detail = t;
+  try { await wake(t.node); } catch (e) { toast(e.message); return; }
   try { detail = await api.get(nodeBase(t.node) + '/tasks/' + t.slug); } catch { /* fall back to what we have */ }
   const dirty = Object.entries(detail.dirty || {}).filter(([, n]) => n > 0);
   const body = el('div');
@@ -1891,11 +1951,10 @@ async function deleteTask(t, done) {
 
 /* ------------------------------------------------------------------ trash */
 
-// The Recently deleted list: this computer's trash and, in a fleet, every
-// online computer's, as a task is kept by the computer that deleted it.
+// The Recently deleted list: this computer's trash and that of every other
+// place that can be asked, as a task is kept by the place that deleted it.
 async function loadTrash() {
-  const nodes = [''].concat(state.fleet.enabled ? onlinePeers().map(p => p.name) : []);
-  const lists = await Promise.all(nodes.map(async n => {
+  const lists = await Promise.all(everywhere().map(async n => {
     try { return (await api.get(nodeBase(n) + '/trash')).map(e => Object.assign(e, { node: n })); }
     catch (e) { if (!n) throw e; return []; }
   }));
@@ -1911,12 +1970,7 @@ function renderTrash(entries) {
     const main = el('div', 'trash-main');
     main.appendChild(el('div', 'trash-name', e.name || e.slug));
     const meta = el('div', 'meta');
-    if (state.fleet.enabled) {
-      const n = el('span', 'pill node' + (isLocal(e.node) ? ' here' : ''));
-      n.appendChild(icon('monitor'));
-      n.appendChild(document.createTextNode(isLocal(e.node) ? 'this computer' : e.node));
-      meta.appendChild(n);
-    }
+    meta.append(...placePills(e.node));
     for (const r of e.repos || []) {
       const p = el('span', 'pill', r.name + (r.branch ? ' @ ' + r.branch : ''));
       if (r.uncommitted) { p.classList.add('amber'); p.title = 'with uncommitted work'; p.textContent += ' + uncommitted'; }
@@ -2090,7 +2144,7 @@ async function loadComputers() {
   for (const m of f.mirrors || []) {
     const row = el('div', 'baserow');
     row.appendChild(el('span', null, `localhost:${m.port}`));
-    row.appendChild(el('span', 'n', `${m.task} on ${m.node}` + (m.connections ? ` · ${m.connections} open` : '')));
+    row.appendChild(el('span', 'n', `${m.task} on ${placeName(m.node)}` + (m.connections ? ` · ${m.connections} open` : '')));
     row.appendChild(el('span', 'sp'));
     const x = el('button', 'mini', 'stop');
     x.addEventListener('click', async () => {
@@ -2289,7 +2343,7 @@ function renderGitBadge(t, p) {
         label: x.label, checked: x.id === cur, onSelect: () => pick(x.id),
         detail: x.host + (x.name || x.email ? ' · ' + [x.name, x.email].filter(Boolean).join(' ') : '')
           + (x.has_token ? '' : ' · no token'),
-      })).concat([{ label: 'None', detail: "git's own config", checked: !cur, onSelect: () => pick('') }]),
+      })).concat([{ label: 'None', detail: isBucket(p.node) ? "commits as the bucket's person, cannot push" : "git's own config", checked: !cur, onSelect: () => pick('') }]),
     });
   };
 }
@@ -2308,7 +2362,8 @@ function renderGitPicker() {
     o.value = g.id;
     sel.appendChild(o);
   }
-  const none = el('option', null, "None — git's own config");
+  // Inside a bucket git's own config is the bucket's, never the computer's.
+  const none = el('option', null, isBucket(state.newNode) ? "None — commits as the bucket's person, cannot push" : "None — git's own config");
   none.value = 'none';
   sel.appendChild(none);
   suggestGit();
@@ -2370,21 +2425,32 @@ $('#btn-new').addEventListener('click', async () => {
   state.branchEdited = false;
   setBranchHint('');
   await loadFleet();
-  if (!isLocal(state.newNode) && !onlinePeers().some(p => p.name === state.newNode)) state.newNode = '';
+  if (buckets.show) state.newNode = bucketAt(buckets.show);
+  if (!isLocal(state.newNode) && !newTaskPlaces().some(o => o.name === state.newNode)) state.newNode = '';
   renderNodePicker();
   openModal('modal');
   $('#new-name').focus();
   await fillNewTask();
 });
 
-// The computer the new task runs on. Only offered when there is a choice.
+// Where a new task can go: this FrIDE's buckets and the online computers.
+function newTaskPlaces() {
+  const here = (state.fleet.self || 'this computer') + ' (this computer)';
+  const places = manyBuckets()
+    ? buckets.list.map(b => ({ name: bucketAt(b.id), bucket: b,
+        label: b.label + (b.id !== 'default' && b.state !== 'awake' ? ' · asleep, will be started' : '') }))
+    : [{ name: '', label: here }];
+  return places.concat(state.fleet.enabled
+    ? onlinePeers().map(p => ({ name: p.name, label: p.name + (p.os ? ' · ' + p.os : '') })) : []);
+}
+
+// The place of the new task. Only offered when there is a choice.
 function renderNodePicker() {
   const host = $('#node-picker');
-  const peers = onlinePeers();
-  $('#node-line').classList.toggle('hidden', !state.fleet.enabled || peers.length === 0);
+  const options = newTaskPlaces();
+  $('#node-line').classList.toggle('hidden', options.length < 2);
+  $('#node-line h3').textContent = manyBuckets() ? 'Bucket' : 'Run on';
   host.innerHTML = '';
-  const options = [{ name: '', label: (state.fleet.self || 'this computer') + ' (this computer)' }]
-    .concat(peers.map(p => ({ name: p.name, label: p.name + (p.os ? ' · ' + p.os : '') })));
   for (const o of options) {
     const row = el('label', 'agent-pick');
     const rb = el('input');
@@ -2393,7 +2459,9 @@ function renderNodePicker() {
     rb.checked = isLocal(o.name) ? isLocal(state.newNode) : o.name === state.newNode;
     rb.addEventListener('change', async () => { state.newNode = o.name; await fillNewTask(); });
     row.appendChild(rb);
-    row.appendChild(el('div', null, o.label));
+    const nm = el('div', null, o.label);
+    if (o.bucket) nm.prepend(bucketDot(o.bucket), ' ');
+    row.appendChild(nm);
     host.appendChild(row);
   }
 }
@@ -2405,8 +2473,9 @@ async function fillNewTask() {
   // an older one must not write anything after an await.
   const gen = ++state.newFillGen;
   const base = nodeBase(state.newNode);
+  $('#modal-error').textContent = '';
   let cfg;
-  try { cfg = await api.get(base + '/config'); }
+  try { await wake(state.newNode); cfg = await api.get(base + '/config'); }
   catch (e) { if (gen !== state.newFillGen) return; $('#modal-error').textContent = e.message; cfg = { profiles: [] }; }
   if (gen !== state.newFillGen) return;
   state.newConfig = cfg;
@@ -2466,7 +2535,11 @@ async function fillNewTask() {
     });
     picker.appendChild(row);
   }
-  if (!state.repos.length) picker.appendChild(el('div', 'hint', 'No repositories found under the base folders (Settings).'));
+  if (!state.repos.length && isBucket(state.newNode)) {
+    const b = bucketOf(state.newNode);
+    picker.appendChild(elt('div', 'hint', `${b.label} has no repository yet. `,
+      button('Add one', 'ghost xs', async () => { $('#modal').classList.add('hidden'); await editBucket(b); }, 'plus')));
+  } else if (!state.repos.length) picker.appendChild(el('div', 'hint', 'No repositories found under the base folders (Settings).'));
   try {
     const d = await api.get(base + '/agents');
     if (gen !== state.newFillGen) return;
@@ -3085,6 +3158,7 @@ const orch = {
 };
 
 function startOrch() {
+  orch.lastSeen = -1; // perhaps of another bucket
   loadOrch(true);
   stopOrch();
   orch.poll = setInterval(() => loadOrch(false), 2000);
@@ -3093,12 +3167,30 @@ function stopOrch() { if (orch.poll) { clearInterval(orch.poll); orch.poll = nul
 
 async function loadOrch(adopt) {
   let v;
-  try { v = await api.get('/api/orchestrator'); }
-  catch (e) { $('#orch-error').textContent = e.message; return; }
+  renderTalkPick('orch', startOrch);
+  const at = talkAt.orch;
+  // A bucket that sleeps is not woken to be looked at.
+  if (isBucket(at) && bucketOf(at).state !== 'awake') { orchAsleep(at); return; }
+  $('#orch').classList.remove('asleep');
+  try { v = await api.get(talkBase('orch') + '/orchestrator'); }
+  catch (e) { if (at === talkAt.orch) $('#orch-error').textContent = e.message; return; }
+  if (at !== talkAt.orch) return; // another bucket was chosen meanwhile
   orch.view = v;
   renderOrchBar(v);
   renderOrchStatus(v);
-  renderOrchLog(v);
+  renderOrchLog(v, at);
+}
+
+function orchAsleep(at) {
+  orch.view = null;
+  orch.lastSeen = -1;
+  $('#orch').classList.add('asleep');
+  const log = $('#orch-log');
+  if (log.dataset.asleep === at) return;
+  log.dataset.asleep = at;
+  if (typeof unmountFrames === 'function') unmountFrames(log);
+  log.replaceChildren(elt('div', 'orch-empty', `The bucket ${placeName(at)} is asleep, and its orchestrator with it.`,
+    button('Start it', 'ghost sm', async () => { await wake(at); startOrch(); }, 'play')));
 }
 
 // The two choices in the bar take effect on the click: there is nothing to
@@ -3112,6 +3204,8 @@ function segmented(host, items, selected, onPick) {
   host.innerHTML = '';
   for (const it of items) {
     const b = el('button', it.id === selected ? 'on' : '', it.label);
+    b.type = 'button';
+    if (it.dot) b.prepend(bucketDot(it.dot));
     b.title = it.detail;
     b.setAttribute('aria-pressed', it.id === selected);
     b.addEventListener('click', () => { if (it.id !== selected) onPick(it.id); });
@@ -3120,12 +3214,14 @@ function segmented(host, items, selected, onPick) {
 }
 
 async function setOrchMode(change) {
+  const at = talkAt.orch;
   try {
-    const v = await api.put('/api/orchestrator/mode', change);
+    const v = await api.put(nodeBase(at) + '/orchestrator/mode', change);
+    if (at !== talkAt.orch) return;
     $('#orch-error').textContent = '';
     renderOrchBar(v);
     renderOrchStatus(v);
-    renderOrchLog(v);
+    renderOrchLog(v, at);
   } catch (e) { $('#orch-error').textContent = e.message; }
 }
 
@@ -3143,7 +3239,9 @@ function renderOrchStatus(v) {
   $('#orch-error').textContent = v.error || '';
 }
 
-function renderOrchLog(v) {
+// at is the bucket whose orchestrator said it. A widget in it may reach that
+// bucket and nothing else, so it is never left to a default.
+function renderOrchLog(v, at) {
   const host = $('#orch-log');
   const msgs = v.messages || [];
   const newest = msgs.length ? msgs[msgs.length - 1].id : 0;
@@ -3154,6 +3252,7 @@ function renderOrchLog(v) {
   // trail is not yanked away by the next scheduled look.
   const atBottom = host.scrollHeight - host.scrollTop - host.clientHeight < 60;
   orch.lastSeen = key;
+  delete host.dataset.asleep;
   unmountFrames(host);
   host.innerHTML = '';
   if (!msgs.length && !v.thinking) {
@@ -3164,7 +3263,7 @@ function renderOrchLog(v) {
       'Then switch to Orchestrate to have it keep them moving.'));
     host.appendChild(empty);
   }
-  for (const m of msgs) host.appendChild(orchMessage(m));
+  for (const m of msgs) host.appendChild(orchMessage(m, { at }));
   if (v.thinking) host.appendChild(el('div', 'orch-msg think', 'thinking…'));
   if (atBottom || !host.scrollTop) host.scrollTop = host.scrollHeight;
 }
@@ -3316,7 +3415,7 @@ function orchMessage(m, opts = {}) {
     const imgs = el('div', 'orch-images');
     for (const name of m.images) {
       const a = el('a');
-      a.href = '/api/orchestrator/attachments/' + encodeURIComponent(name);
+      a.href = nodeBase(opts.at) + '/orchestrator/attachments/' + encodeURIComponent(name);
       a.target = '_blank';
       a.rel = 'noopener';
       const im = el('img');
@@ -3329,7 +3428,7 @@ function orchMessage(m, opts = {}) {
     row.appendChild(imgs);
   }
   // An inline widget (ui_inline) runs sandboxed like a panel (panels.js).
-  if (m.html) mountPanel(row, 'inline-' + m.id, m.html, 'inline-frame');
+  if (m.html) mountPanel(row, 'inline-' + m.id, m.html, 'inline-frame', opts.at);
   return row;
 }
 
@@ -3337,15 +3436,20 @@ async function sendOrch() {
   const box = $('#orch-input'), text = box.value.trim();
   if (!text && !orchImages.length) return;
   const btn = $('#orch-send');
+  if (btn.disabled) return; // Enter, while the last one is on its way
   btn.disabled = true;
+  // Whoever it is written to gets it, even if another bucket is chosen while
+  // this one wakes up.
+  const at = talkAt.orch;
   try {
-    await api.post('/api/orchestrator/say', { text, images: orchImages.map(i => i.url) });
+    await wake(at);
+    await api.post(nodeBase(at) + '/orchestrator/say', { text, images: orchImages.map(i => i.url) });
     box.value = '';
     orchImages = [];
     renderOrchImages();
     growCompose();
     $('#orch-error').textContent = '';
-    await loadOrch(false);
+    if (at === talkAt.orch && viewing('orch')) await loadOrch(false);
   } catch (e) { $('#orch-error').textContent = e.message; }
   btn.disabled = false;
   box.focus();
@@ -3426,9 +3530,10 @@ $('#orch-input').addEventListener('keydown', e => {
 });
 
 $('#orch-reset').addEventListener('click', async () => {
+  const at = talkAt.orch;
   if (!await ask({ title: 'Clear the conversation?', body: 'The orchestrator forgets the conversation and starts a new one. What it is supervising stays.',
                    ok: 'Clear chat', danger: true })) return;
-  try { await api.post('/api/orchestrator/reset'); orch.lastSeen = -1; await loadOrch(true); }
+  try { await api.post(nodeBase(at) + '/orchestrator/reset'); orch.lastSeen = -1; await loadOrch(true); }
   catch (e) { $('#orch-error').textContent = e.message; }
 });
 
@@ -3466,8 +3571,19 @@ function stopInbox() { if (inbox.poll) { clearInterval(inbox.poll); inbox.poll =
 
 async function loadInbox() {
   let list;
-  try { list = await api.get('/api/inbox'); }
-  catch (e) { $('#inbox-error').textContent = e.message; return; }
+  renderTalkPick('inbox', () => { inbox.selected = 0; startInbox(); });
+  const at = talkAt.inbox;
+  if (isBucket(at) && bucketOf(at).state !== 'awake') {
+    inbox.threads = [];
+    inbox.listKey = '';
+    $('#inbox-list').replaceChildren(el('div', 'jrmeta', `The bucket ${placeName(at)} is asleep. Writing to it wakes it.`));
+    inbox.selected = 0;
+    renderNewMessage();
+    return;
+  }
+  try { list = await api.get(talkBase('inbox') + '/inbox'); }
+  catch (e) { if (at === talkAt.inbox) $('#inbox-error').textContent = e.message; return; }
+  if (at !== talkAt.inbox) return;
   inbox.threads = list || [];
   if (inbox.selected && !inbox.threads.some(t => t.id === inbox.selected)) inbox.selected = 0;
   renderInboxList();
@@ -3515,12 +3631,13 @@ async function loadThread() {
   const id = inbox.selected;
   if (!id) { renderNewMessage(); return; }
   let v;
-  try { v = await api.get('/api/inbox/' + id); }
+  const at = talkAt.inbox;
+  try { v = await api.get(talkBase('inbox') + '/inbox/' + encodeURIComponent(id)); }
   catch (e) { $('#inbox-error').textContent = e.message; return; }
-  if (id === inbox.selected) renderThread(v);
+  if (id === inbox.selected && at === talkAt.inbox) renderThread(v, at);
 }
 
-function renderThread(v) {
+function renderThread(v, at) {
   const head = $('#inbox-head');
   head.innerHTML = '';
   head.appendChild(el('span', 'badge' + (v.status === 'active' ? ' up' : ''), INBOX_STATUS[v.status] || v.status));
@@ -3530,7 +3647,7 @@ function renderThread(v) {
     const b = el('button', 'chip' + (done ? '' : ' node remote'), slug + (done ? ' · closed' : ''));
     b.type = 'button';
     b.title = done ? 'This task has been closed' : 'Open this task';
-    if (!done) b.addEventListener('click', () => openTask(slug, ''));
+    if (!done) b.addEventListener('click', () => openTask(slug, at));
     head.appendChild(b);
   }
   if (v.position) head.appendChild(el('span', 'orch-meta think',
@@ -3552,7 +3669,7 @@ function renderThread(v) {
       // cleared chat takes it along; the message itself is kept on the thread.
       log.appendChild(orchMessage({ role: 'user', text: v.text, time: v.created }, { threads: false }));
     }
-    for (const m of msgs) log.appendChild(orchMessage(m, { threads: false, input: '#inbox-input' }));
+    for (const m of msgs) log.appendChild(orchMessage(m, { threads: false, input: '#inbox-input', at }));
     if (v.status === 'routing') log.appendChild(el('div', 'orch-msg think', 'reading…'));
     if (atBottom || !log.scrollTop) log.scrollTop = log.scrollHeight;
   }
@@ -3601,13 +3718,17 @@ async function sendInbox() {
   const box = $('#inbox-input'), text = box.value.trim();
   if (!text) return;
   const btn = $('#inbox-send');
+  if (btn.disabled) return;
   btn.disabled = true;
+  const at = talkAt.inbox, thread = inbox.selected, follow = $('#inbox-follow').checked;
   try {
-    const v = inbox.selected
-      ? await api.post(`/api/inbox/${inbox.selected}/reply`, { text, follow: $('#inbox-follow').checked })
-      : await api.post('/api/inbox', { text, source: 'ui', follow: $('#inbox-follow').checked });
+    await wake(at);
+    const v = thread
+      ? await api.post(`${nodeBase(at)}/inbox/${thread}/reply`, { text, follow })
+      : await api.post(nodeBase(at) + '/inbox', { text, source: 'ui', follow });
     box.value = '';
     growBox(box);
+    if (at !== talkAt.inbox || !viewing('inbox')) { btn.disabled = false; return; }
     inbox.selected = v.id;
     inbox.listKey = inbox.logKey = '';
     $('#inbox-error').textContent = '';
@@ -3629,10 +3750,10 @@ $('#inbox-input').addEventListener('keydown', e => {
 });
 $('#inbox-new').addEventListener('click', () => selectThread(0));
 $('#inbox-close').addEventListener('click', async () => {
-  const id = inbox.selected;
+  const id = inbox.selected, at = talkAt.inbox;
   if (!id) return;
   try {
-    await api.post(`/api/inbox/${id}/close`);
+    await api.post(`${nodeBase(at)}/inbox/${id}/close`);
     inbox.listKey = inbox.logKey = '';
     await loadInbox();
     toast(`Stopped following #${id}. Its tasks are left as they are.`, 'ok');
@@ -3755,7 +3876,7 @@ $('#idea-publish').addEventListener('click', async () => {
     if (r.skipped) out.textContent = r.skipped;
     else {
       out.appendChild(document.createTextNode('pushed ' + r.branch));
-      if (r.link) {
+      if (webLink(r.link)) {
         const a = el('a', null, ' → ' + r.link);
         a.href = r.link; a.target = '_blank'; a.rel = 'noreferrer';
         out.appendChild(a);
@@ -3822,7 +3943,7 @@ $('#docpop-publish').addEventListener('click', async () => {
     if (pub.skipped) host.appendChild(document.createTextNode('ledger: ' + pub.skipped));
     else {
       host.appendChild(document.createTextNode(`ledger: pushed ${pub.path} on ${pub.branch}`));
-      if (pub.link) {
+      if (webLink(pub.link)) {
         const a = el('a', null, ' → ' + pub.link);
         a.href = pub.link; a.target = '_blank'; a.rel = 'noreferrer';
         host.appendChild(a);

@@ -1,26 +1,28 @@
 package server
 
 import (
-	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
-	"net/http/httputil"
 	"net/url"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/Icewater1337/fride/internal/bucket"
 	"github.com/Icewater1337/fride/internal/fleet"
 	"github.com/Icewater1337/fride/internal/move"
 	"github.com/Icewater1337/fride/internal/stack"
 	"github.com/Icewater1337/fride/internal/store"
 	"github.com/Icewater1337/fride/internal/task"
-	"github.com/coder/websocket"
+	"github.com/Icewater1337/fride/internal/trash"
 )
 
 // fleetState is this server's membership in the user's fleet of computers.
@@ -77,10 +79,7 @@ func (s *Server) StartFleet(n fleet.Network, name string) error {
 			log.Printf("fleet: %v", err)
 		}
 	}()
-	stack.FleetBusy = func(k int) bool {
-		_, held := s.peerSlots()[k]
-		return held
-	}
+	stack.FleetBusy = s.slotTaken
 	log.Printf("fleet: this computer is %q (%s network)", f.name, n.State().Kind)
 	return nil
 }
@@ -120,6 +119,14 @@ func fleetGuard(next http.Handler) http.Handler {
 // endpoints. No static UI and no orchestrator: those stay local.
 func (s *Server) fleetRoutes() http.Handler {
 	mux := http.NewServeMux()
+	s.fleetTo(mux)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), overFleet{}, true)))
+	})
+}
+
+// fleetTo adds what a computer of the fleet and a bucket's engine answer alike.
+func (s *Server) fleetTo(mux *http.ServeMux) {
 	s.apiRoutes(mux)
 	mux.HandleFunc("/fleet/info", s.handleFleetInfo)
 	mux.Handle("/fleet/tunnel", fleet.TunnelHandler(s.portAllowed))
@@ -128,7 +135,8 @@ func (s *Server) fleetRoutes() http.Handler {
 	mux.HandleFunc("/fleet/import/prepare", s.handleImportPrepare)
 	mux.HandleFunc("/fleet/import/finish", s.handleImportFinish)
 	mux.HandleFunc("/fleet/import/abort", s.handleImportAbort)
-	return mux
+	mux.HandleFunc("/fleet/import/look", s.handleImportLook)
+	mux.HandleFunc("/fleet/import/start", s.handleImportStart)
 }
 
 // localFleetRoutes are the browser-facing fleet endpoints on localhost.
@@ -182,56 +190,24 @@ func (f *fleetState) peer(name string) (fleet.Peer, error) {
 	return fleet.Peer{}, fmt.Errorf("no computer %q in the fleet", name)
 }
 
+// remote is another computer as requests are passed on to it (remote.go).
+func (f *fleetState) remote(p fleet.Peer) remote {
+	return remote{name: p.Name, addr: p.Addr, client: f.client, stream: f.stream, patient: f.patient}
+}
+
 // call does a JSON request against another computer.
 func (f *fleetState) call(p fleet.Peer, method, path string, in, out any) error {
-	return f.callWith(f.client, p, method, path, in, out)
+	return f.remote(p).call(method, path, in, out)
 }
 
 // callWith is call with a client of the caller's choosing (f.stream has no timeout).
 func (f *fleetState) callWith(c *http.Client, p fleet.Peer, method, path string, in, out any) error {
-	var body io.Reader
-	if in != nil {
-		b, err := json.Marshal(in)
-		if err != nil {
-			return err
-		}
-		body = bytes.NewReader(b)
-	}
-	req, err := http.NewRequest(method, "http://"+p.Addr+path, body)
-	if err != nil {
-		return err
-	}
-	req.Host = fleet.Host
-	if in != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := c.Do(req)
-	if err != nil {
-		return fmt.Errorf("%s: %w", p.Name, err)
-	}
-	defer resp.Body.Close()
-	return decodeResponse(p.Name, resp, out)
-}
-
-// abortImport asks the target to drop an incoming task. The target answers once
-// a finish running for the slug is done, which can outlast f.client, and the
-// source must not restore before it knows the outcome. A target that does not
-// answer a trivial request is unreachable: no use waiting out the deadline.
-func (f *fleetState) abortImport(p fleet.Peer, slug string, out any) error {
-	if err := f.call(p, "GET", "/fleet/info", nil, nil); err != nil {
-		return err
-	}
-	return f.callWith(f.patient, p, "POST", "/fleet/import/abort", map[string]string{"slug": slug}, out)
+	return f.remote(p).callWith(c, method, path, in, out)
 }
 
 // abortKept asks the target to drop an incoming task, and reports whether it
 // refused because the task is already registered there.
-func (f *fleetState) abortKept(p fleet.Peer, slug string) bool {
-	var ab struct {
-		Status string `json:"status"`
-	}
-	return f.abortImport(p, slug, &ab) == nil && strings.HasPrefix(ab.Status, "kept")
-}
+func (f *fleetState) abortKept(p fleet.Peer, slug string) bool { return f.remote(p).abortKept(slug) }
 
 func decodeResponse(who string, resp *http.Response, out any) error {
 	b, _ := io.ReadAll(resp.Body)
@@ -254,7 +230,11 @@ func decodeResponse(who string, resp *http.Response, out any) error {
 
 func (s *Server) handleFleet(w http.ResponseWriter, r *http.Request) {
 	if s.fleet == nil {
-		writeJSON(w, 200, map[string]any{"enabled": false})
+		out := map[string]any{"enabled": false}
+		if m := s.mirrored(r); len(m) > 0 { // a bucket's
+			out["mirrors"] = m
+		}
+		writeJSON(w, 200, out)
 		return
 	}
 	writeJSON(w, 200, map[string]any{
@@ -262,12 +242,13 @@ func (s *Server) handleFleet(w http.ResponseWriter, r *http.Request) {
 		"self":    s.fleet.name,
 		"state":   s.fleet.net.State(),
 		"peers":   s.fleet.peersList(),
-		"mirrors": s.fleet.mirrors.List(),
+		"mirrors": s.mirrored(r),
 	})
 }
 
-// handleFleetTasks is the board across computers: this computer's tasks and
-// every online computer's, each marked with the computer it lives on.
+// handleFleetTasks is the board across computers and buckets: this FrIDE's
+// tasks, those of its buckets and every online computer's, each marked with
+// the address it lives at.
 func (s *Server) handleFleetTasks(w http.ResponseWriter, r *http.Request) {
 	tasks, err := s.st.List()
 	if err != nil {
@@ -280,7 +261,13 @@ func (s *Server) handleFleetTasks(w http.ResponseWriter, r *http.Request) {
 		v := s.view(t, false)
 		m := toMap(v)
 		m["node"], m["nodeSelf"] = self, true
+		if s.hasBuckets() {
+			m["bucket"] = bucket.Default
+		}
 		out = append(out, m)
+	}
+	if !fromPanel(r) {
+		out = append(out, s.bucketBoard()...)
 	}
 	if s.fleet != nil {
 		var mu sync.Mutex
@@ -316,116 +303,84 @@ func toMap(v any) map[string]any {
 	return m
 }
 
-// handleNodeProxy forwards /api/node/<computer>/<rest> to that computer's
-// /api/<rest>, so the UI addresses any task the same way. This computer's own
-// name is served here directly.
+// handleNodeProxy forwards /api/node/<address>/<rest> to /api/<rest> of the
+// computer or bucket at that address (remote.go), so the UI addresses any
+// task the same way. This server's own address is served here directly.
 func (s *Server) handleNodeProxy(w http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(r.URL.Path, "/api/node/")
-	name, path, _ := strings.Cut(rest, "/")
-	if name == "" || name == s.selfName() || name == "_self" {
+	at, path, _ := strings.Cut(rest, "/")
+	if err := cleanRest(path); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	if s.isSelf(at) {
 		r2 := r.Clone(r.Context())
 		r2.URL.Path = "/api/" + path
 		s.localAPI.ServeHTTP(w, r2)
 		return
 	}
-	if s.fleet == nil {
-		writeErr(w, 400, fmt.Errorf("this computer is not part of a fleet"))
-		return
-	}
-	p, err := s.fleet.peer(name)
+	to, err := s.remote(at)
 	if err != nil {
-		writeErr(w, 502, err)
+		writeErr(w, remoteErrStatus(err), err)
 		return
 	}
-	rp := &httputil.ReverseProxy{
-		Rewrite: func(pr *httputil.ProxyRequest) {
-			pr.Out.URL.Scheme = "http"
-			pr.Out.URL.Host = p.Addr
-			pr.Out.URL.Path = "/api/" + path
-			pr.Out.Host = fleet.Host
-			pr.Out.Header.Del("Origin")
-			pr.Out.Header.Del("Cookie")
-			pr.Out.Header.Del("Referer")
-			// Said for the Origin removed above: the other node counts a
-			// review approval only from a person's browser (review.go).
-			pr.Out.Header.Del(fromBrowser)
-			if pr.In.Header.Get("Origin") != "" {
-				pr.Out.Header.Set(fromBrowser, "1")
-			}
-		},
-		Transport:     s.fleet.stream.Transport,
-		FlushInterval: -1,
-		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
-			writeErr(w, 502, fmt.Errorf("%s: %v", name, err))
-		},
-	}
-	rp.ServeHTTP(w, r)
+	s.usedBucket(to.bucket, r)
+	to.proxy(w, r, "/api/"+path)
 }
 
-// proxyTermWS connects the browser to a terminal of another computer. The
-// caller, handleTermWS, has checked the browser's Origin and Host.
-func (s *Server) proxyTermWS(w http.ResponseWriter, r *http.Request, node string) {
-	p, err := s.fleet.peer(node)
-	if err != nil {
-		http.Error(w, err.Error(), 502)
-		return
+// remoteErrStatus is how an address that cannot be reached is answered.
+func remoteErrStatus(err error) int {
+	switch {
+	case errors.Is(err, errAsleep):
+		return http.StatusConflict
+	case errors.Is(err, errNoFleet):
+		return http.StatusBadRequest
 	}
-	q := r.URL.Query()
-	q.Del("node")
-	// As in handleTermWS, the request's context is the sockets' lifetime.
-	ctx := r.Context()
-	// The timeout bounds the handshake only; the connection outlives it.
-	// The stream client dials over the fleet network, and its transport closes
-	// the connection of a refused handshake once it has been idle a while. One
-	// made just for this socket would not: it has no idle timeout and is never
-	// used again. Dial sends no Origin, which the other node would refuse.
-	dctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	remote, _, err := websocket.Dial(dctx, "ws://"+p.Addr+"/ws/term?"+q.Encode(), &websocket.DialOptions{
-		HTTPClient: s.fleet.stream,
-		Host:       fleet.Host,
-	})
-	cancel()
-	if err != nil {
-		http.Error(w, node+": "+err.Error(), 502)
-		return
-	}
-	remote.SetReadLimit(-1) // the other side's scrollback comes as one message
-	// One side going away ends the relay; closing with a handshake tells the
-	// other, and so also ends the relay goroutine still reading it.
-	defer remote.Close(websocket.StatusNormalClosure, "")
-	conn, err := acceptWS(w, r)
-	if err != nil {
-		return
-	}
-	defer conn.Close(websocket.StatusNormalClosure, "")
-	done := make(chan struct{}, 2)
-	relay := func(from, to *websocket.Conn) {
-		defer func() { done <- struct{}{} }()
-		for {
-			t, msg, err := from.Read(ctx)
-			if err != nil {
-				return
-			}
-			if err := to.Write(ctx, t, msg); err != nil {
-				return
-			}
-		}
-	}
-	go relay(remote, conn)
-	go relay(conn, remote)
-	<-done
+	return http.StatusBadGateway
 }
 
-// handleMirror opens (POST) or closes (DELETE) another computer's running
-// stack on this computer's localhost, port for port.
+// mirrors is where the ports of a remote's tasks are mirrored from: a bucket
+// is not reached over the fleet's network, and needs no fleet.
+func (s *Server) mirrors(to remote) *fleet.Mirrors {
+	if to.bucket != "" {
+		return s.buckets.mirrors
+	}
+	return s.fleet.mirrors
+}
+
+// allMirrors is the mirrors a request may see and close.
+func (s *Server) allMirrors(r *http.Request) []*fleet.Mirrors {
+	var out []*fleet.Mirrors
+	if s.fleet != nil && s.fleet.mirrors != nil {
+		out = append(out, s.fleet.mirrors)
+	}
+	if s.buckets != nil && !fromPanel(r) {
+		out = append(out, s.buckets.mirrors)
+	}
+	return out
+}
+
+func (s *Server) mirrored(r *http.Request) []fleet.Mirror {
+	out := []fleet.Mirror{}
+	for _, ms := range s.allMirrors(r) {
+		out = append(out, ms.List()...)
+	}
+	return out
+}
+
+// maxMirrored is how many ports of one task are mirrored at most.
+const maxMirrored = 64
+
+// handleMirror opens (POST) or closes (DELETE) the running stack of another
+// computer or a bucket on this computer's localhost, port for port.
 func (s *Server) handleMirror(w http.ResponseWriter, r *http.Request) {
-	if s.fleet == nil {
-		writeErr(w, 400, fmt.Errorf("this computer is not part of a fleet"))
+	if s.fleet == nil && !s.hasBuckets() {
+		writeErr(w, 400, errNoFleet)
 		return
 	}
 	switch r.Method {
 	case http.MethodGet:
-		writeJSON(w, 200, s.fleet.mirrors.List())
+		writeJSON(w, 200, s.mirrored(r))
 	case http.MethodPost:
 		var req struct {
 			Node string `json:"node"`
@@ -435,19 +390,29 @@ func (s *Server) handleMirror(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, err)
 			return
 		}
-		p, err := s.fleet.peer(req.Node)
+		if s.isSelf(req.Node) {
+			writeErr(w, 400, fmt.Errorf("the stack of %s runs here already", req.Task))
+			return
+		}
+		if err := mayReach(r, req.Node); err != nil {
+			writeErr(w, http.StatusForbidden, err)
+			return
+		}
+		to, err := s.remote(req.Node)
 		if err != nil {
-			writeErr(w, 502, err)
+			writeErr(w, remoteErrStatus(err), err)
 			return
 		}
 		var st stack.Status
-		if err := s.fleet.call(p, "GET", "/api/tasks/"+url.PathEscape(req.Task)+"/stack", nil, &st); err != nil {
+		if err := to.call("GET", "/api/tasks/"+url.PathEscape(req.Task)+"/stack", nil, &st); err != nil {
 			writeErr(w, 502, err)
 			return
 		}
 		var ports []int
 		for _, sv := range st.Services {
-			if sv.Own && sv.Running && sv.Port > 0 {
+			// The ports are the other side's word. The low ones are never a
+			// stack's, and a stack has not hundreds.
+			if sv.Own && sv.Running && sv.Port >= 1024 && sv.Port <= 65535 && len(ports) < maxMirrored {
 				ports = append(ports, sv.Port)
 			}
 		}
@@ -455,10 +420,13 @@ func (s *Server) handleMirror(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, fmt.Errorf("%s's stack is not running on %s", req.Task, req.Node))
 			return
 		}
-		opened, problems := s.fleet.mirrors.Open(req.Node, p.Addr, req.Task, ports)
+		opened, problems := s.mirrors(to).OpenAt(to.target(req.Node), req.Task, ports)
 		writeJSON(w, 200, map[string]any{"opened": opened, "problems": problems, "entryUrl": st.EntryURL})
 	case http.MethodDelete:
-		n := s.fleet.mirrors.Close(r.URL.Query().Get("node"), r.URL.Query().Get("task"))
+		n := 0
+		for _, ms := range s.allMirrors(r) {
+			n += ms.Close(r.URL.Query().Get("node"), r.URL.Query().Get("task"))
+		}
 		writeJSON(w, 200, map[string]int{"closed": n})
 	default:
 		writeErr(w, 405, fmt.Errorf("method not allowed"))
@@ -500,29 +468,75 @@ func (s *Server) peerSlots() map[int]string {
 	return m
 }
 
+// slotsElsewhere is which slots are held by tasks that are not this server's
+// own: by "computer/task" or "@bucket/task". Every port is base+slot in all of
+// them, and all can end up on this computer's localhost.
+func (s *Server) slotsElsewhere() map[int]string {
+	m := map[int]string{}
+	maps.Copy(m, s.peerSlots())
+	s.addBucketSlots(m, "")
+	if s.engine != nil { // as the front last said
+		s.engine.mu.Lock()
+		maps.Copy(m, s.engine.busy)
+		s.engine.mu.Unlock()
+	}
+	return m
+}
+
+func (s *Server) slotTaken(k int) bool {
+	_, held := s.slotsElsewhere()[k]
+	return held
+}
+
 func (s *Server) handleFleetSlots(w http.ResponseWriter, r *http.Request) {
-	m := s.peerSlots()
-	if m == nil {
-		m = map[int]string{}
+	m := s.slotsElsewhere()
+	if fromPanel(r) {
+		for k, who := range m {
+			if strings.HasPrefix(who, "@") {
+				m[k] = "another bucket"
+			}
+		}
 	}
 	writeJSON(w, 200, m)
 }
 
+// progress calls on with every write that got through.
+type progress struct {
+	io.Writer
+	on func()
+}
+
+func (p progress) Write(b []byte) (int, error) {
+	n, err := p.Writer.Write(b)
+	if err == nil {
+		p.on()
+	}
+	return n, err
+}
+
 // ---------------------------------------------------------------- moving a task
 
-// moveTask carries a task to another computer of the fleet. See package move
-// for the protocol; this is the source's half of it.
-func (s *Server) moveTask(t *store.Task, to string, startAgent, startStack bool) (map[string]any, error) {
-	if s.fleet == nil {
+// moveTask carries a task to another computer of the fleet or into a bucket.
+// See package move for the protocol; this is the source's half of it.
+func (s *Server) moveTask(t *store.Task, to string, opt moveOptions) (map[string]any, error) {
+	if s.isSelf(to) {
+		return nil, fmt.Errorf("the task is already on %s", cmp.Or(to, "this computer"))
+	}
+	if s.fleet == nil && !strings.Contains(to, "@") {
 		return nil, fmt.Errorf("this computer is not part of a fleet — start it with `fride serve --fleet`")
 	}
-	if to == s.fleet.name {
-		return nil, fmt.Errorf("the task is already on %s", to)
+	into := ""
+	if _, id, ok := strings.Cut(to, "@"); ok {
+		into = id
+		if err := s.readyBucket(id, t, opt.AddRepos); err != nil {
+			return nil, err
+		}
 	}
-	p, err := s.fleet.peer(to)
+	p, err := s.remote(to)
 	if err != nil {
 		return nil, err
 	}
+	from := cmp.Or(s.selfName(), "this computer")
 	repos := make([]string, 0, len(t.Repos))
 	for _, r := range t.Repos {
 		repos = append(repos, r.Name)
@@ -530,7 +544,7 @@ func (s *Server) moveTask(t *store.Task, to string, startAgent, startStack bool)
 	var chk struct {
 		Problems []string `json:"problems"`
 	}
-	if err := s.fleet.call(p, "POST", "/fleet/import/check", map[string]any{"slug": t.Slug, "repos": repos}, &chk); err != nil {
+	if err := p.call("POST", "/fleet/import/check", map[string]any{"slug": t.Slug, "repos": repos}, &chk); err != nil {
 		return nil, err
 	}
 	if len(chk.Problems) > 0 {
@@ -546,70 +560,144 @@ func (s *Server) moveTask(t *store.Task, to string, startAgent, startStack bool)
 		log.Printf("move %s: stack down: %v", t.Slug, err)
 	}
 
-	m, err := move.Snapshot(s.cfg, t, s.fleet.name)
+	m, err := move.Snapshot(s.cfg, t, from)
 	if err != nil {
 		return nil, err
 	}
+	talks := m.Transcripts
+	if into != "" && !opt.Conversation {
+		m.Transcripts, m.Resume = nil, ""
+		m.NoEdits = true // every line an agent wrote, those in ignored files too
+	}
 	have := map[string]bool{}
 	if bases := m.Bases(); len(bases) > 0 {
-		if err := s.fleet.call(p, "POST", "/fleet/import/has", bases, &have); err != nil {
+		if err := p.call("POST", "/fleet/import/has", bases, &have); err != nil {
 			return nil, err
 		}
 	}
+	// However long the archive takes, it has to get on: a target that stops
+	// reading, or never answers, would hold the task here forever.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stuck := time.AfterFunc(abortWait, cancel)
+	defer stuck.Stop()
 	pr, pw := io.Pipe()
-	go func() { pw.CloseWithError(move.WriteArchive(pw, s.cfg, m, have)) }()
-	req, _ := http.NewRequest("POST", "http://"+p.Addr+"/fleet/import/prepare", pr)
-	req.Host = fleet.Host
+	go func() {
+		pw.CloseWithError(move.WriteArchive(progress{pw, func() { stuck.Reset(abortWait) }}, s.cfg, m, have))
+	}()
+	req, err := p.request(ctx, "POST", "/fleet/import/prepare", pr)
+	if err != nil {
+		pr.CloseWithError(err)
+		return nil, err
+	}
 	req.Header.Set("Content-Type", "application/gzip")
-	resp, err := s.fleet.stream.Do(req)
+	resp, err := p.stream.Do(req)
 	if err != nil {
 		pr.CloseWithError(err)
 		return nil, fmt.Errorf("sending the task to %s: %w", to, err)
 	}
-	err = decodeResponse(to, resp, nil)
+	err = p.decode(resp, nil)
 	resp.Body.Close()
 	if err != nil {
 		return nil, err
 	}
 
+	// Into a bucket it goes as a copy, and what is here ends in the trash.
+	var copied *trash.Entry
+	var want map[string]move.State
+	if into != "" {
+		if want, err = m.States(s.cfg); err != nil {
+			_ = p.abortImport(t.Slug, nil)
+			return nil, err
+		}
+		if !opt.NoTrash {
+			if copied, err = trash.Save(s.cfg, t); err != nil {
+				_ = p.abortImport(t.Slug, nil)
+				return nil, noCopyError{err}
+			}
+		}
+		// An editor that is still open may have saved while it was sent.
+		now, err := move.Look(s.cfg, t)
+		if err == nil && !maps.Equal(now, want) {
+			err = errors.New("something changed its files while they were sent; close what still writes there, and try again")
+		}
+		if err != nil {
+			_ = p.abortImport(t.Slug, nil)
+			if copied != nil {
+				_ = trash.Discard(s.cfg, copied)
+			}
+			return nil, fmt.Errorf("the task stays here: %w", err)
+		}
+	}
 	// From here on a failure must put the task back the way it was.
 	rollback := func(cause error) (map[string]any, error) {
-		_ = s.fleet.abortImport(p, t.Slug, nil)
+		_ = p.abortImport(t.Slug, nil)
+		if copied != nil {
+			_ = trash.Discard(s.cfg, copied)
+		}
 		if rerr := move.Restore(s.cfg, m); rerr != nil {
 			// Restore names, per repository, what did not come back as it was.
 			return nil, fmt.Errorf("%v — and not every worktree here came back as it was: %v; the committed and uncommitted work is safe in the task's branches and refs/fride/wip/%s/*", cause, rerr, t.Slug)
 		}
-		return nil, fmt.Errorf("%v — the task is unchanged on %s", cause, s.fleet.name)
+		return nil, fmt.Errorf("%v — the task is unchanged on %s", cause, from)
 	}
 	if err := move.Detach(s.cfg, m); err != nil {
 		return rollback(err)
 	}
 	var fin struct {
-		Notes []string `json:"notes"`
+		Notes []string              `json:"notes"`
+		Look  map[string]move.State `json:"look"`
 	}
-	// Finish starts the agent and maybe the stack: no 8 s ceiling.
+	// Finish starts the agent and maybe the stack: no 8 s ceiling. An engine
+	// gets some, as it is not trusted to answer at all.
 	var notes []string
-	if err := s.fleet.callWith(s.fleet.stream, p, "POST", "/fleet/import/finish",
-		map[string]any{"slug": t.Slug, "startAgent": startAgent, "startStack": startStack}, &fin); err != nil {
+	finish := p.stream
+	if p.bucket != "" {
+		finish = p.patient
+	}
+	if err := p.callWith(finish, "POST", "/fleet/import/finish",
+		map[string]any{"slug": t.Slug, "startAgent": opt.StartAgent && into == "", "startStack": opt.StartStack && into == ""}, &fin); err != nil {
 		// The answer may have been lost after the target registered the task.
 		// Then it is there, and restoring here would leave it on both computers.
-		if !s.fleet.abortKept(p, t.Slug) {
+		if !p.abortKept(t.Slug) {
 			return rollback(err)
 		}
 		notes = append(notes, fmt.Sprintf("%s did not confirm the arrival (%v), but has the task", to, err))
 	}
 	notes = append(notes, fin.Notes...)
+	if into != "" {
+		if err := checkArrival(p, t.Slug, fin.Look, want); err != nil {
+			if copied != nil {
+				_ = trash.Discard(s.cfg, copied)
+			}
+			cause := fmt.Errorf("the task arrived in %s, but not as it is here (%w). It stays here as well; delete the copy in the bucket when you have looked at it", into, err)
+			if rerr := move.Restore(s.cfg, m); rerr != nil {
+				return nil, fmt.Errorf("%w — and not every worktree here came back as it was: %v; the work is safe in the task's branches and refs/fride/wip/%s/*", cause, rerr, t.Slug)
+			}
+			return nil, cause
+		}
+		if copied != nil {
+			if err := copied.Moved(s.cfg, into); err != nil {
+				log.Printf("move %s: %v", t.Slug, err)
+			}
+			m.Transcripts = talks // the copy has them all
+		}
+		notes = append(notes, s.startArrived(p, arrivedStart{Slug: t.Slug, StartAgent: opt.StartAgent, StartStack: opt.StartStack, Resume: m.Resume})...)
+	}
 	if kept, err := move.Forget(s.cfg, m); err != nil {
 		log.Printf("move %s: removing the old workspace: %v", t.Slug, err)
 	} else if len(kept) > 0 {
 		note := fmt.Sprintf("%s keeps %s: %s did not travel (changed during the move, or not a regular file)",
-			s.fleet.name, s.cfg.WorkspaceDir(t.Slug), strings.Join(kept, ", "))
+			from, s.cfg.WorkspaceDir(t.Slug), strings.Join(kept, ", "))
 		log.Printf("move %s: %s", t.Slug, note)
 		notes = append(notes, note)
 	}
 	_ = stack.FreeK(s.cfg, t.Slug)
 	if err := s.st.Delete(t.Slug); err != nil {
 		log.Printf("move %s: forgetting the task: %v", t.Slug, err)
+	}
+	if into != "" {
+		s.boardOf(into) // with the task on it
 	}
 	log.Printf("move %s: now on %s (%s)", t.Slug, to, m.Summary())
 	return map[string]any{"node": to, "slug": t.Slug, "notes": notes, "moved": m.Summary()}, nil
@@ -693,6 +781,7 @@ func (s *Server) handleImportFinish(w http.ResponseWriter, r *http.Request) {
 	slug := req.Slug
 	// Locked only while it is decided whether this computer keeps the task. An
 	// abort waits on this lock, and the stack below can take minutes to start.
+	var look map[string]move.State
 	m, notes, err := func() (*move.Manifest, []string, error) {
 		defer s.lockImport(slug)()
 		if s.finishHook != nil {
@@ -702,7 +791,17 @@ func (s *Server) handleImportFinish(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, nil, err
 		}
-		return m, append(notes, task.Arrived(s.cfg, s.st, m)...), nil
+		if s.engine != nil {
+			// As it is before anything works on it, for the front to compare.
+			if look, err = move.Look(s.cfg, &m.Task); err != nil {
+				log.Printf("move %s: %v", slug, err)
+			}
+		}
+		notes = append(notes, task.Arrived(s.cfg, s.st, m)...)
+		if s.engine != nil {
+			s.ownIdentity(slug)
+		}
+		return m, notes, nil
 	}()
 	if err != nil {
 		writeErr(w, 400, err)
@@ -711,20 +810,13 @@ func (s *Server) handleImportFinish(w http.ResponseWriter, r *http.Request) {
 	if s.finishHook != nil {
 		s.finishHook("arrived")
 	}
-	if req.StartAgent {
-		if _, err := s.startAgent(slug, m.Resume); err != nil {
-			notes = append(notes, "the agent could not be started: "+err.Error())
-		} else if m.Resume != "" {
-			notes = append(notes, "resumed the conversation")
-		}
-	}
-	if req.StartStack {
-		if _, err := stack.Up(s.cfg, slug, stack.UpOptions{}); err != nil {
-			notes = append(notes, "the stack could not be started: "+err.Error())
-		}
-	}
+	notes = append(notes, s.startImported(arrivedStart{slug, req.StartAgent, req.StartStack, m.Resume})...)
 	log.Printf("move %s: arrived from %s (%s)", slug, m.From, m.Summary())
-	writeJSON(w, 200, map[string]any{"notes": nonNil(notes)})
+	ans := map[string]any{"notes": nonNil(notes)}
+	if look != nil {
+		ans["look"] = look
+	}
+	writeJSON(w, 200, ans)
 }
 
 // lockImport serialises finish and abort for one slug; call the result to unlock.

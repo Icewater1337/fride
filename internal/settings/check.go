@@ -206,6 +206,11 @@ func (s *Settings) checkProfile(pn string, p *Profile, repos map[string]bool) []
 		return out
 	}
 	if len(p.Services) == 0 {
+		if s.bucketGit() != nil {
+			// How FrIDE itself starts a new bucket, which works.
+			add(false, ".services", "no services: there is no stack to start")
+			return out
+		}
 		add(true, ".services", "a profile needs at least one service")
 	}
 	if p.Entry == "" {

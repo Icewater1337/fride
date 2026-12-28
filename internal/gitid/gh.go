@@ -34,14 +34,22 @@ func SetTokenFor(stateDir string, g settings.GitIdentity, token string) error {
 	if err := SetToken(stateDir, g.ID, token); err != nil {
 		return err
 	}
-	if g.Kind != settings.GitHub {
-		return removeGH(stateDir, g.ID)
-	}
 	token, err := CleanToken(token)
 	if err != nil {
 		return err
 	}
-	return writeGH(stateDir, g, token)
+	if g.Kind != settings.GitHub {
+		err = removeGH(stateDir, g.ID)
+	} else {
+		err = writeGH(stateDir, g, token)
+	}
+	if err != nil {
+		return err
+	}
+	if g.Kind == settings.GitLab && g.OAuth {
+		return writeGlab(stateDir, g, token)
+	}
+	return removeGlab(stateDir, g.ID)
 }
 
 // ghHosts is hosts.yml logging gh in to host with token.

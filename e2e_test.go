@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Icewater1337/fride/internal/signin/standin"
 )
 
 // TestEndToEnd builds the real binary and drives a two-service stack through
@@ -179,6 +181,9 @@ func buildFride(t *testing.T) string {
 }
 
 func TestMain(m *testing.M) {
+	if tool := os.Getenv(standin.ToolEnv); tool != "" {
+		os.Exit(standin.Tool(tool, os.Args[1:]))
+	}
 	code := m.Run()
 	if builtBin != "" {
 		os.RemoveAll(filepath.Dir(builtBin))

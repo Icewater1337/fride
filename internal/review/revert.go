@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Icewater1337/fride/internal/config"
+	"github.com/Icewater1337/fride/internal/handed"
 	"github.com/Icewater1337/fride/internal/procgroup"
 )
 
@@ -109,7 +110,7 @@ func StartRevert(cfg *config.Config, slug string, spec RepoSpec, rc RepoChanges,
 	putRevert(cfg, slug, check)
 	go func() {
 		defer release(key)
-		check.ExitCode, check.Output, check.Err = revertRun(spec.Dir, rc.MergeBase, tests, gone, command)
+		check.ExitCode, check.Output, check.Err = revertRun(spec.Dir, rc.MergeBase, tests, gone, command, handed.Add(nil, slug))
 		check.State, check.Finished = "done", time.Now()
 		if check.Err != "" {
 			check.State = "failed"
@@ -121,8 +122,9 @@ func StartRevert(cfg *config.Config, slug string, spec RepoSpec, rc RepoChanges,
 }
 
 // revertRun builds the scratch worktree (the merge-base, plus the tests as
-// they are now), runs the command there, and removes it again.
-func revertRun(dir, mergeBase string, tests, gone []string, command string) (exit int, output, errMsg string) {
+// they are now), runs the command there, with env on top of FrIDE's own, and
+// removes it again.
+func revertRun(dir, mergeBase string, tests, gone []string, command string, env []string) (exit int, output, errMsg string) {
 	scratch, err := os.MkdirTemp("", "fride-revert-*")
 	if err != nil {
 		return 0, "", err.Error()
@@ -157,6 +159,9 @@ func revertRun(dir, mergeBase string, tests, gone []string, command string) (exi
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "sh", "-c", command)
 	cmd.Dir = scratch
+	if env != nil {
+		cmd.Env = append(append(os.Environ(), "PWD="+scratch), env...)
+	}
 	procgroup.Contain(cmd)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out

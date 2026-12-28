@@ -12,6 +12,7 @@
 
 const panelsUI = {
   list: [],
+  of: {},               // by a bucket's address: what it last answered
   confirmRisky: false,
   current: '',          // the panel shown in #panel, '' when none
   frames: [],           // {panel, frame, errorHost}; a frame's window is looked up when a message comes
@@ -57,8 +58,11 @@ function panelDoc(id, html) {
 }
 
 // mountPanel draws a panel into host: a frame, and above it a bar that shows
-// the panel's error, if it throws, with a way to tell the orchestrator.
-function mountPanel(host, id, html, cls) {
+// the panel's error, if it throws, with a way to tell the orchestrator. node is
+// the address of the bucket it lives in, '' for this FrIDE's own: what it may
+// reach. Without one there is no panel, since any guess could be the wrong one.
+function mountPanel(host, id, html, cls, node) {
+  if (typeof node !== 'string') throw new Error('a panel needs to know whose it is');
   const errorHost = el('div', 'panel-err hidden');
   const frame = el('iframe', cls || 'panel-frame');
   frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox');
@@ -68,7 +72,7 @@ function mountPanel(host, id, html, cls) {
   host.appendChild(frame);
   // Not keyed by contentWindow: host may not be in the document yet (an
   // orchestrator message row is built first, attached after), and then it is null.
-  panelsUI.frames.push({ panel: id, frame, errorHost });
+  panelsUI.frames.push({ panel: id, node, frame, errorHost });
   return frame;
 }
 
@@ -94,7 +98,7 @@ function showPanelError(f, msg) {
   tell.addEventListener('click', async () => {
     tell.disabled = true;
     try {
-      await api.post('/api/orchestrator/ui-event', {
+      await api.post(inBucket('/api/orchestrator/ui-event', f.node), {
         panel: f.panel, text: 'The panel failed with this error; please fix it.', data: { error: msg },
       });
       toast('Sent to the orchestrator.', 'ok');
@@ -114,19 +118,30 @@ function riskyPanelCall(method, path) {
   return method === 'DELETE' || /\/(terminals|move|restore|reset|stack\/down|trash|run)(\/|$)/.test(path);
 }
 
-async function panelFetch(panel, method, path, body) {
+//
+// A bucket's panel says /api/… as every other does, and means its bucket: its
+// calls go to /api/node/@<bucket>/…, and the server refuses it any other.
+async function panelFetch(f, method, path, body, poll) {
+  const panel = f.panel;
   method = String(method || 'GET').toUpperCase();
   path = String(path || '');
   // Only this server's API: a panel that wants the wider web has no use for
   // FrIDE's page to fetch it.
   if (!path.startsWith('/api/')) throw new Error('fride.api: path must start with /api/');
-  if (panelsUI.confirmRisky && riskyPanelCall(method, path)) {
+  // The browser resolves "..", so what is checked here has to be where it leads.
+  if (/[\\\x00-\x1f]/.test(path) || /\/(\.|%2e){1,2}(\/|$)/i.test(path.split(/[?#]/)[0])) {
+    throw new Error('fride.api: the path leads elsewhere');
+  }
+  // A poll repeats what was allowed when the panel subscribed.
+  if (panelsUI.confirmRisky && !poll && riskyPanelCall(method, path)) {
     const ok = await ask({ title: `Panel “${panel}” wants to ${method} ${path}`,
       body: path === '/api/run' ? `It runs: ${body && body.cmd}` : 'This call can delete or change running work. Allow it?',
       ok: 'Allow', danger: true });
     if (!ok) throw new Error('the user declined ' + method + ' ' + path);
   }
-  const init = { method, headers: { 'X-Fride-Panel': panel } };
+  const init = { method, headers: { 'X-Fride-Panel': f.node ? f.node + '/' + panel : panel } };
+  if (poll) init.headers['X-Fride-Poll'] = '1';
+  path = inBucket(path, f.node);
   if (body !== undefined && method !== 'GET') {
     init.headers['Content-Type'] = 'application/json';
     init.body = JSON.stringify(body);
@@ -150,57 +165,66 @@ window.addEventListener('message', async e => {
   const inline = f.panel.startsWith('inline-');
   try {
     switch (m.op) {
-      case 'api': reply(true, await panelFetch(f.panel, m.method, m.path, m.body)); break;
+      case 'api': reply(true, await panelFetch(f, m.method, m.path, m.body)); break;
       case 'ask':
-        reply(true, await panelFetch(f.panel, 'POST', '/api/orchestrator/ui-event',
+        reply(true, await panelFetch(f, 'POST', '/api/orchestrator/ui-event',
           { panel: f.panel, text: m.text, data: m.data === undefined ? null : m.data }));
         break;
       case 'state.get':
         if (inline) throw new Error('an inline widget has no state');
-        reply(true, await panelFetch(f.panel, 'GET', `/api/panels/${f.panel}/state`));
+        reply(true, await panelFetch(f, 'GET', `/api/panels/${f.panel}/state`));
         break;
       case 'state.set':
         if (inline) throw new Error('an inline widget has no state');
-        reply(true, await panelFetch(f.panel, 'PUT', `/api/panels/${f.panel}/state`, m.value));
+        reply(true, await panelFetch(f, 'PUT', `/api/panels/${f.panel}/state`, m.value));
         break;
       case 'subscribe': {
         const path = PANEL_TOPICS[m.topic] || m.topic;
         if (!String(path).startsWith('/api/')) throw new Error('unknown topic ' + m.topic);
         // The first read is the panel's own, so the audit log shows who
         // follows what; the shared poll after it is not repeated there.
-        const data = await panelFetch(f.panel, 'GET', path);
-        panelsUI.subs.set(f.panel + '|' + m.sub, { win: e.source, f, topic: path, sub: m.sub });
-        panelsUI.last.set(path, JSON.stringify(data));
+        const data = await panelFetch(f, 'GET', path);
+        panelsUI.subs.set(subKey(f, m.sub), { win: e.source, f, topic: path, sub: m.sub });
+        panelsUI.last.set(f.node + path, JSON.stringify(data));
         e.source.postMessage({ fride: 1, event: 'topic', sub: m.sub, data }, '*');
         pollTopics();
         break;
       }
-      case 'unsubscribe': panelsUI.subs.delete(f.panel + '|' + m.sub); break;
+      case 'unsubscribe': panelsUI.subs.delete(subKey(f, m.sub)); break;
       case 'error':
         showPanelError(f, m.error);
-        if (!inline) api.post(`/api/panels/${f.panel}/error`, { error: m.error }).catch(() => {});
+        if (!inline) api.post(inBucket(`/api/panels/${f.panel}/error`, f.node), { error: m.error }).catch(() => {});
         break;
     }
   } catch (err) { if (m.id) reply(false, err.message); }
 });
 
+// inBucket is a path of the API at the bucket with the address node.
+function inBucket(path, node) {
+  return node ? '/api/node/' + encodeURIComponent(node) + path.slice('/api'.length) : path;
+}
+
+function subKey(f, sub) { return f.node + '/' + f.panel + '|' + sub; }
+
 // pollTopics fetches every subscribed topic and sends what changed. One fetch
-// per topic however many panels follow it, and only when one is started.
+// per topic and bucket however many panels follow it, and only when one is
+// started. It is made as one of them, so that it answers no more than they may
+// see.
 async function pollTopics(start) {
   if (start === undefined) {
     if (!panelsUI.poll && panelsUI.subs.size) panelsUI.poll = setInterval(() => pollTopics(true), 2500);
     return;
   }
   if (!panelsUI.subs.size) { clearInterval(panelsUI.poll); panelsUI.poll = null; panelsUI.last.clear(); return; }
-  const topics = new Set([...panelsUI.subs.values()].map(s => s.topic));
-  for (const t of topics) {
+  const topics = new Map([...panelsUI.subs.values()].map(s => [s.f.node + s.topic, s]));
+  for (const [t, one] of topics) {
     let text;
-    try { text = JSON.stringify(await api.get(t)); } catch { continue; }
+    try { text = JSON.stringify(await panelFetch(one.f, 'GET', one.topic, undefined, true)); } catch { continue; }
     if (panelsUI.last.get(t) === text) continue;
     panelsUI.last.set(t, text);
     const data = JSON.parse(text);
     for (const s of panelsUI.subs.values()) {
-      if (s.topic === t) s.win.postMessage({ fride: 1, event: 'topic', sub: s.sub, data }, '*');
+      if (s.f.node + s.topic === t) s.win.postMessage({ fride: 1, event: 'topic', sub: s.sub, data }, '*');
     }
   }
 }
@@ -216,20 +240,41 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', sendPanelT
 
 /* the tabs in the top bar */
 
+// panelsOf is the panels of a bucket, or what they last were when it does not
+// answer in time. One question at a time: an engine that hangs must not use up
+// the connections the browser has for everything else.
+async function panelsOf(node) {
+  const of = panelsUI.of[node] ||= { list: [], asking: null };
+  of.asking ||= (async () => {
+    try {
+      const res = await fetch(addr(nodeBase(node) + '/panels'), { signal: AbortSignal.timeout(8000) });
+      if (res.ok) of.list = ((await res.json()).panels || []).map(p => ({ ...p, node }));
+    } catch { /* as it was */ }
+    of.asking = null;
+  })();
+  await Promise.race([of.asking, new Promise(r => setTimeout(r, 1500))]);
+  return of.list;
+}
+
 async function loadPanels() {
   let v;
   try { v = await api.get('/api/panels'); } catch { return; }
   panelsUI.confirmRisky = !!v.confirmRisky;
-  const before = JSON.stringify(panelsUI.list.map(p => [p.id, p.title, p.version, p.hidden]));
-  panelsUI.list = v.panels || [];
-  if (JSON.stringify(panelsUI.list.map(p => [p.id, p.title, p.version, p.hidden])) !== before) renderPanelNav();
+  // Each bucket's orchestrator has panels of its own, there while it is awake.
+  const lists = await Promise.all(awakeBuckets().map(b => panelsOf(bucketAt(b.id))));
+  const shape = () => JSON.stringify([buckets.show, panelsUI.list.map(p => [p.node, p.id, p.title, p.version, p.hidden])]);
+  panelsUI.list = (v.panels || []).map(p => ({ ...p, node: '' })).concat(lists.flat()).filter(p => inShownBucket(p.node));
+  if (shape() !== panelsUI.shape) { panelsUI.shape = shape(); renderPanelNav(); }
   // The panel on screen got a new version, or was removed: redraw or leave.
   if (panelsUI.current) {
-    const p = panelsUI.list.find(x => x.id === panelsUI.current);
+    const p = panelsUI.list.find(x => panelKey(x) === panelsUI.current);
     if (!p) { panelsUI.current = ''; unmountFrames($('#panel')); goBoard(); }
-    else if (p.version !== panelsUI.shownVersion) openPanel(p.id);
+    else if (p.version !== panelsUI.shownVersion) openPanel(p.id, p.node);
   }
 }
+
+// panelKey tells panels of the same name in two buckets apart.
+function panelKey(p) { return (p.node || '') + '/' + p.id; }
 
 function renderPanelNav() {
   const nav = $('#nav-panels');
@@ -237,13 +282,14 @@ function renderPanelNav() {
   const shown = panelsUI.list.filter(p => !p.hidden);
   const hidden = panelsUI.list.filter(p => p.hidden);
   for (const p of shown) {
-    const b = el('button', 'navbtn panelbtn' + (p.id === panelsUI.current ? ' active' : ''));
+    const b = el('button', 'navbtn panelbtn' + (panelKey(p) === panelsUI.current ? ' active' : ''));
     b.dataset.panel = p.id;
     b.title = p.summary || p.title;
     b.appendChild(icon('sparkle'));
+    if (p.node) { b.appendChild(bucketDot(bucketOf(p.node))); b.title += ' — ' + placeName(p.node); }
     b.appendChild(el('span', 'lbl', p.title));
     if (p.error) b.appendChild(el('span', 'panel-dot', ''));
-    b.addEventListener('click', () => openPanel(p.id));
+    b.addEventListener('click', () => openPanel(p.id, p.node));
     nav.appendChild(b);
   }
   if (hidden.length) {
@@ -251,40 +297,42 @@ function renderPanelNav() {
     more.title = 'Hidden panels';
     more.addEventListener('click', () => showMenu(more, {
       title: 'Hidden panels',
-      items: hidden.map(p => ({ label: p.title, detail: p.summary, icon: 'sparkle',
-        onSelect: async () => { await api.put(`/api/panels/${p.id}/hidden`, { hidden: false }); await loadPanels(); openPanel(p.id); } })),
+      items: hidden.map(p => ({ label: p.title, detail: p.summary, icon: 'sparkle', dot: p.node ? bucketOf(p.node) : null,
+        onSelect: async () => { await api.put(panelAt(p.id, p.node, '/hidden'), { hidden: false }); await loadPanels(); openPanel(p.id, p.node); } })),
     }));
     nav.appendChild(more);
   }
 }
 
-async function openPanel(id) {
+function panelAt(id, node, rest = '') { return nodeBase(node) + '/panels/' + encodeURIComponent(id) + rest; }
+
+async function openPanel(id, node = '') {
   let p;
-  try { p = await api.get('/api/panels/' + encodeURIComponent(id)); }
+  try { p = await api.get(panelAt(id, node)); }
   catch (e) { toast(e.message); return; }
   leaveTask(); stopOrch();
-  panelsUI.current = id;
+  panelsUI.current = panelKey({ id, node });
   panelsUI.shownVersion = p.version;
   showView('panel');
   $('#panel-title').textContent = p.title;
-  $('#panel-meta').textContent = `v${p.version}` + (p.note ? ' · ' + p.note : '') +
+  $('#panel-meta').textContent = (node ? placeName(node) + ' · ' : '') + `v${p.version}` + (p.note ? ' · ' + p.note : '') +
     (p.updated ? ' · ' + new Date(p.updated).toLocaleString() : '');
   const host = $('#panel-host');
   unmountFrames(host);
   host.innerHTML = '';
-  const frame = mountPanel(host, id, p.html);
+  const frame = mountPanel(host, id, p.html, '', node);
   if (p.error) showPanelError(panelsUI.frames.find(f => f.frame === frame), p.error);
   $('#panel-menu').onclick = () => showMenu($('#panel-menu'), {
     title: p.title,
     items: [
-      { label: 'Reload', icon: 'refresh', onSelect: () => openPanel(id) },
+      { label: 'Reload', icon: 'refresh', onSelect: () => openPanel(id, node) },
       { label: 'Hide this tab', detail: 'The orchestrator keeps it, and will not reopen it unasked.', icon: 'x',
-        onSelect: async () => { await api.put(`/api/panels/${id}/hidden`, { hidden: true }); panelsUI.current = ''; unmountFrames(host); await loadPanels(); goBoard(); } },
+        onSelect: async () => { await api.put(panelAt(id, node, '/hidden'), { hidden: true }); panelsUI.current = ''; unmountFrames(host); await loadPanels(); goBoard(); } },
       ...(p.history || []).map(v => ({ label: `Restore v${v.version}`, detail: v.note || '', icon: 'history',
-        onSelect: async () => { try { await api.post(`/api/panels/${id}/restore`, { version: v.version }); await loadPanels(); } catch (e) { toast(e.message); } } })),
+        onSelect: async () => { try { await api.post(panelAt(id, node, '/restore'), { version: v.version }); await loadPanels(); } catch (e) { toast(e.message); } } })),
       { label: 'Delete', icon: 'trash', onSelect: async () => {
         if (!await ask({ title: `Delete the panel “${p.title}”?`, body: 'Its source, versions and state go.', ok: 'Delete', danger: true })) return;
-        await fetch('/api/panels/' + encodeURIComponent(id), { method: 'DELETE' });
+        await fetch(addr(panelAt(id, node)), { method: 'DELETE' });
         panelsUI.current = ''; unmountFrames(host); await loadPanels(); goBoard();
       } },
     ],

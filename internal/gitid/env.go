@@ -32,12 +32,18 @@ func Env(g settings.GitIdentity, fride, stateDir, token string) []string {
 	// (a keychain holding another account) is not asked, while every other
 	// host keeps it. Entries the process inherited stay, ours come after.
 	n := inheritedConfigCount()
-	key := "credential.https://" + settings.HostKey(g.Host) + ".helper"
 	helper := "!" + shellQuote(fride) + " git credential --home " + shellQuote(stateDir) + " " + g.ID
-	env = append(env,
-		"GIT_CONFIG_KEY_"+strconv.Itoa(n)+"="+key, "GIT_CONFIG_VALUE_"+strconv.Itoa(n)+"=",
-		"GIT_CONFIG_KEY_"+strconv.Itoa(n+1)+"="+key, "GIT_CONFIG_VALUE_"+strconv.Itoa(n+1)+"="+helper,
-		"GIT_CONFIG_COUNT="+strconv.Itoa(n+2))
+	at := []string{"https://" + settings.HostKey(g.Host)}
+	if u := settings.HostURL(g.Host); u != at[0] {
+		at = append(at, u)
+	}
+	for _, u := range at {
+		for _, v := range []string{"", helper} {
+			env = append(env, "GIT_CONFIG_KEY_"+strconv.Itoa(n)+"=credential."+u+".helper", "GIT_CONFIG_VALUE_"+strconv.Itoa(n)+"="+v)
+			n++
+		}
+	}
+	env = append(env, "GIT_CONFIG_COUNT="+strconv.Itoa(n))
 
 	// The forge tools do not ask git's helper; they read the environment.
 	switch g.Kind {
@@ -61,7 +67,10 @@ func Env(g settings.GitIdentity, fride, stateDir, token string) []string {
 			}
 		}
 	case settings.GitLab:
-		if token != "" {
+		if dir, err := GlabConfigDir(stateDir, g.ID); err == nil && g.OAuth && token != "" {
+			// The variables would win over the login in the folder.
+			env = append(env, "GLAB_CONFIG_DIR="+dir, "GITLAB_TOKEN=", "GITLAB_ACCESS_TOKEN=", "OAUTH_TOKEN=")
+		} else if token != "" {
 			env = append(env, "GITLAB_TOKEN="+token)
 		}
 		env = append(env, "GITLAB_HOST="+settings.HostKey(g.Host))

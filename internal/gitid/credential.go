@@ -48,7 +48,8 @@ func Credential(action string, in io.Reader, out io.Writer, g settings.GitIdenti
 	if action != "get" {
 		return nil
 	}
-	if attrs["protocol"] != "https" || settings.HostKey(attrs["host"]) != settings.HostKey(g.Host) {
+	plain := attrs["protocol"] == "http" && settings.Loopback(g.Host) // it does not leave the computer
+	if attrs["protocol"] != "https" && !plain || settings.HostKey(attrs["host"]) != settings.HostKey(g.Host) {
 		return nil
 	}
 	t, err := token()

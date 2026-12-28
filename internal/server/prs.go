@@ -10,6 +10,7 @@ import (
 
 	"github.com/Icewater1337/fride/internal/forge"
 	"github.com/Icewater1337/fride/internal/gitid"
+	"github.com/Icewater1337/fride/internal/handed"
 	"github.com/Icewater1337/fride/internal/settings"
 	"github.com/Icewater1337/fride/internal/store"
 )
@@ -113,7 +114,7 @@ func (s *Server) prTargets(now time.Time) []forge.Target {
 				envRead = true
 			}
 			out = append(out, forge.Target{Key: key, Repo: r.Name, Dir: dir, Branch: r.Branch,
-				Kind: p.kind, Host: p.host, Project: p.project, Env: env})
+				Kind: p.kind, Host: p.host, Project: p.project, Env: handed.AddForge(env, t.Slug, r.Name, p.host)})
 		}
 	}
 	s.prs.mu.Lock()

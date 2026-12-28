@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/Icewater1337/fride/internal/atomicfile"
+	"github.com/Icewater1337/fride/internal/handed"
 	"github.com/Icewater1337/fride/internal/mergesafety"
 	"os"
 	"os/signal"
@@ -99,6 +100,9 @@ func cmdPR(cfg *config.Config, st *store.Store, args []string) {
 	t := resolveTask(cfg, st, args)
 	env, err := gitid.ForID(cfg.Settings, cfg.StateDir, t.GitIdentity)
 	check(err)
+	if handed.Has(t.Slug) {
+		env = nil // this process has it, with tokens of its own on top
+	}
 	opt := review.PROptions{
 		Title: title, Body: body, Env: env, Log: os.Stderr,
 		Forge: func(dir string) review.Forge { return forgeFor(cfg.Settings, dir) },

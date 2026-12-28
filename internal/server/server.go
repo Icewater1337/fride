@@ -59,6 +59,10 @@ type Server struct {
 	finishHook func(stage string)
 	// companion is set in companion mode (companion.go).
 	companion *companionState
+	// buckets is set on a server that is a front (buckets.go), engine on one
+	// that is a bucket's engine (engine.go). Never both.
+	buckets *bucketsState
+	engine  *engineState
 	// localAPI is the API alone, for requests the node proxy serves here.
 	localAPI http.Handler
 	// settingsMu serialises settings edits: each one reads config.json,
@@ -95,6 +99,10 @@ func (s *Server) guard(next http.Handler) http.Handler {
 			return
 		}
 		s.auditPanel(r)
+		if err := panelMay(r); err != nil {
+			writeErr(w, http.StatusForbidden, err)
+			return
+		}
 		next.ServeHTTP(w, r)
 	})
 }
@@ -128,21 +136,26 @@ func New(cfg *config.Config, st *store.Store, terms *term.Manager, web fs.FS, po
 // Routes is the browser-facing handler: the UI, the API, and the fleet routes.
 func (s *Server) Routes() *http.ServeMux {
 	mux := http.NewServeMux()
-	mux.Handle("/", http.FileServer(http.FS(s.web)))
+	if s.web != nil {
+		mux.Handle("/", http.FileServer(http.FS(s.web)))
+	}
 	s.apiRoutes(mux)
-	mux.HandleFunc("/api/orchestrator", s.handleOrchestrator)
-	mux.HandleFunc("/api/orchestrator/", s.handleOrchestrator)
-	mux.HandleFunc("/api/panels", s.handlePanels)
-	mux.HandleFunc("/api/panels/", s.handlePanels)
-	mux.HandleFunc("/api/run", s.handleRun) // a panel's command, panels.go
-	mux.HandleFunc("/api/inbox", s.handleInbox)
-	mux.HandleFunc("/api/inbox/", s.handleInbox)
+	s.ownRoutes(mux)
 	s.localFleetRoutes(mux)
-	// Tokens are set on this computer only, never over the fleet.
-	mux.HandleFunc("/api/git/identities/", s.handleGitToken)
-	// So are skills: every agent here follows them.
-	mux.HandleFunc("/api/skills", s.handleSkills)
-	mux.HandleFunc("/api/skills/", s.handleSkills)
+	if s.engine == nil {
+		// Tokens are set on this computer only, never over the fleet. A
+		// bucket's are set at its front.
+		mux.HandleFunc("/api/git/identities/", s.handleGitToken)
+	}
+	if s.buckets != nil {
+		mux.HandleFunc("/api/buckets", s.handleBuckets)
+		mux.HandleFunc("/api/buckets/", s.handleBuckets)
+		mux.HandleFunc("/api/deleted-buckets", s.handleDeletedBuckets)
+		mux.HandleFunc("/api/deleted-buckets/", s.handleDeletedBuckets)
+		mux.HandleFunc("/api/places", s.handlePlaces)
+		mux.HandleFunc("/api/signin", s.handleSignIn)
+		mux.HandleFunc("/api/signin/", s.handleSignIn)
+	}
 	if s.companion != nil {
 		// Like the inbox, never on the fleet listener: only here, on loopback.
 		mux.HandleFunc("/api/companion/", s.handleCompanion)
@@ -151,6 +164,21 @@ func (s *Server) Routes() *http.ServeMux {
 	s.apiRoutes(api)
 	s.localAPI = api
 	return mux
+}
+
+// ownRoutes are what a FrIDE offers only to its own UI, never to the user's
+// other computers: the orchestrator with its panels and inbox, commands, and
+// the skills every agent here follows.
+func (s *Server) ownRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("/api/orchestrator", s.handleOrchestrator)
+	mux.HandleFunc("/api/orchestrator/", s.handleOrchestrator)
+	mux.HandleFunc("/api/panels", s.handlePanels)
+	mux.HandleFunc("/api/panels/", s.handlePanels)
+	mux.HandleFunc("/api/run", s.handleRun) // a panel's command, panels.go
+	mux.HandleFunc("/api/inbox", s.handleInbox)
+	mux.HandleFunc("/api/inbox/", s.handleInbox)
+	mux.HandleFunc("/api/skills", s.handleSkills)
+	mux.HandleFunc("/api/skills/", s.handleSkills)
 }
 
 // apiRoutes is the task API, served to the browser on localhost and to the
@@ -539,7 +567,7 @@ func (s *Server) launchAgent(slug string, kind agent.Kind, title string, o agent
 	// A companion FrIDE's agents run with nobody watching their tabs.
 	o.Unattended = s.companion != nil
 	sess, err := s.terms.Start(slug, term.KindAgent, title, s.cfg.WorkspaceDir(slug),
-		s.cfg.AgentArgv(kind, o), s.taskGitEnv(slug))
+		s.cfg.AgentArgv(kind, o), s.taskEnv(slug))
 	if err != nil {
 		return nil, err
 	}
@@ -902,6 +930,7 @@ func (s *Server) handleTask(w http.ResponseWriter, r *http.Request) {
 			Force  bool     `json:"force"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req) // body is optional
+		s.refreshSlots("")
 		st, err := stack.Up(s.cfg, slug, stack.UpOptions{ViaIDE: req.ViaIDE, Force: req.Force})
 		var noMem stack.ErrNoMemory
 		if errors.As(err, &noMem) {
@@ -930,15 +959,31 @@ func (s *Server) handleTask(w http.ResponseWriter, r *http.Request) {
 
 	case action == "move" && r.Method == http.MethodPost:
 		var req struct {
-			To         string `json:"to"`
-			StartAgent bool   `json:"startAgent"`
-			StartStack bool   `json:"startStack"`
+			To string `json:"to"`
+			moveOptions
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeErr(w, 400, err)
 			return
 		}
-		res, err := s.moveTask(t, req.To, req.StartAgent, req.StartStack)
+		if err := mayReach(r, req.To); err != nil {
+			writeErr(w, http.StatusForbidden, err)
+			return
+		}
+		if req.Check {
+			look, err := s.lookMove(t, req.To)
+			if err != nil {
+				writeErr(w, 400, err)
+				return
+			}
+			writeJSON(w, 200, look)
+			return
+		}
+		res, err := s.moveTask(t, req.To, req.moveOptions)
+		if errors.As(err, new(noCopyError)) { // moving without one is asked apart
+			writeJSON(w, 409, map[string]any{"error": err.Error(), "noCopy": true})
+			return
+		}
 		if err != nil {
 			writeErr(w, 400, err)
 			return
@@ -1185,7 +1230,7 @@ func (s *Server) handleTask(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			sess, err = s.terms.Start(slug, term.KindShell, "claude ⇄", s.cfg.WorkspaceDir(slug),
-				[]string{s.cfg.ClaudeBin, "attach", job}, s.taskGitEnv(slug))
+				[]string{s.cfg.ClaudeBin, "attach", job}, s.taskEnv(slug))
 		} else if req.Kind == term.KindAgent || req.Kind == "claude" {
 			resumeID := req.ResumeID
 			if resumeID != "" || req.Resume {
@@ -1231,7 +1276,7 @@ func (s *Server) handleTask(w http.ResponseWriter, r *http.Request) {
 			}
 			sess, err = s.startAgent(slug, resumeID)
 		} else {
-			sess, err = s.terms.Start(slug, term.KindShell, "shell", dir, []string{shell()}, s.taskGitEnv(slug))
+			sess, err = s.terms.Start(slug, term.KindShell, "shell", dir, []string{shell()}, s.taskEnv(slug))
 		}
 		if err != nil {
 			writeErr(w, 500, err)
@@ -1580,10 +1625,11 @@ func (s *Server) handleInstances(w http.ResponseWriter, r *http.Request) {
 func (s *Server) wsAllowed(r *http.Request) bool {
 	o := r.Header.Get("Origin")
 	if o == "" {
-		// A non-browser client: the CLI here, or another node of the
-		// fleet. Being a fleet caller is not enough on its own: that
-		// is any device of the user's, browsers included (fleetGuard).
-		if _, ok := fleet.Caller(r); ok {
+		// A non-browser client: the CLI here, another node of the fleet,
+		// or an engine's front. Being a fleet caller is not enough on its
+		// own: that is any device of the user's, browsers included
+		// (fleetGuard).
+		if _, ok := fleet.Caller(r); ok || fromFront(r) {
 			return r.Host == fleet.Host
 		}
 		return s.allowedHost(r.Host)
@@ -1619,8 +1665,17 @@ func (s *Server) handleTermWS(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden: unexpected Origin or Host", http.StatusForbidden)
 		return
 	}
-	if node := r.URL.Query().Get("node"); node != "" && node != s.selfName() && s.fleet != nil {
-		s.proxyTermWS(w, r, node)
+	if at := r.URL.Query().Get("node"); !s.isSelf(at) && (s.fleet != nil || strings.Contains(at, "@")) {
+		to, err := s.remote(at)
+		if err != nil {
+			http.Error(w, err.Error(), remoteErrStatus(err))
+			return
+		}
+		typed := func() {}
+		if to.bucket != "" {
+			typed = func() { s.buckets.use(to.bucket) }
+		}
+		to.relayTerm(w, r, typed)
 		return
 	}
 	id := r.URL.Query().Get("id")
@@ -1715,14 +1770,22 @@ func (s *Server) Listen(port int) error {
 		Handler:           s.guard(s.Routes()),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	s.background()
+	if s.buckets != nil {
+		go s.runBuckets()
+	}
+	log.Printf("fride listening on http://%s", addr)
+	return srv.Serve(ln)
+}
+
+// background starts what runs beside the requests.
+func (s *Server) background() {
 	// Folders may have been deleted while this was not running.
 	workspace.PruneStale(s.cfg)
 	go s.expireTrash()
 	go doctor.Refresh(s.cfg)
 	go s.watchPRs()
 	go s.qualityLoop() // config.json's quality schedule; idle without one
-	log.Printf("fride listening on http://%s", addr)
-	return srv.Serve(ln)
 }
 
 // bind listens on port and records it in config.PortFile, so the CLI of

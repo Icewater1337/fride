@@ -29,6 +29,7 @@ Layout:
 ```
 main.go                  CLI; every UI action is also a subcommand
 orch_cli.go, fleet_cli.go `fride orch …` / `fride fleet`, clients of the running server
+bucket_*.go              `fride bucket …`, clients of the running server; opening the buckets
 in_cli.go                `fride in …`: the inbox, a client of the running server
 serve_client.go          the HTTP client of the running server those commands share
 update_cli.go            `fride update`: install the latest GitHub release
@@ -45,6 +46,14 @@ internal/move            continue a task on another computer: snapshot, bundles,
                          the same archive as a file (task export / import)
 internal/trash           deleted tasks, restorable for 30 days: save, restore, expiry
 internal/wip             uncommitted work as a commit without touching the worktree, and back
+internal/bucket          buckets: their settings and state on disk, the engine process per
+                         bucket, the places one can run in: here.go, sbx*.go
+internal/signin          buckets' git logins: signing in through gh / glab or with a token,
+                         renewing; standin/ is a GitHub and a GitLab for tests
+internal/handed          in a bucket's engine: which secret goes to which task, and how
+                         (variables, files, agent logins, ssh-agent, docker, git tokens)
+internal/vault           buckets' secrets, encrypted on this computer, the key in the keychain
+internal/release         FrIDE's own binaries from a GitHub release, checked
 internal/companion       companion mode: pairing code and token, the signed webhook
 internal/scan            `fride scan`: evidence about repositories for setup
 internal/doctor          `fride doctor`: machine prerequisites
@@ -70,13 +79,16 @@ internal/review          the Review tab (changes vs merge-base, viewed marks, fo
                          the pull request gate (proof, `fride pr`)
 internal/quality         what became of the tasks' changes after merge (reverts, follow-ups,
                          incidents), the metric, and the eval set the AI review is replayed on
-internal/server          HTTP + WebSocket
+internal/server          HTTP + WebSocket; remote.go is another FrIDE at an address (computer
+                         or bucket), buckets.go the front of the buckets, engine.go an engine
 web/                     the UI, no build step (xterm.js, Chart.js vendored); review.js is the
-                         Review tab, panels.js the orchestrator's panels, panel-kit.js their bridge
+                         Review tab, panels.js the orchestrator's panels, panel-kit.js their bridge,
+                         buckets.js what a bucket is there, bucket-ui.js their page and dialogs
 docs/CONFIG.md           config.json reference
 docs/FLEET.md            fleet mode
 docs/INBOX.md            messages from outside: `fride in`, /api/inbox
 docs/PANELS.md           the orchestrator's own web UI tabs: bridge, API, safety
+docs/BUCKETS.md          buckets: how they work, what separates, files, API
 docs/COMPANION.md        companion mode: pairing, /api/companion, webhook, export/import
 docs/GIT.md              git identities: who a task commits and pushes as, tokens
 docs/REVIEW.md           the Review tab: design, the MVP and phases 2 and 3, data model, API;
@@ -99,6 +111,10 @@ Conventions:
 - The fleet listener serves `apiRoutes` to the user's other devices, and
   answers only `Host: fride` with no `Origin` (`fleet.Host`). A new
   server-to-server call must send exactly that.
+- A bucket's engine is not trusted: agents that may have read anything run
+  behind it. The front takes its answers as data (`defuse`, `checkedBoard`),
+  opens every connection itself, and no login or identity ever falls back to
+  the computer's or to another bucket's.
 - Companion mode must leave standalone FrIDE untouched: its routes are
   registered only in that mode, and `serveMode` keeps fleet behaviour as it
   was without it.

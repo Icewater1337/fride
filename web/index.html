@@ -66,6 +66,7 @@
     <span class="wordmark">Fr<span>IDE</span></span>
     <small id="stack-name"></small>
   </div>
+  <button id="bucket-pick" class="chip bucket-pick hidden" title="Which bucket this page shows"></button>
   <nav class="nav">
     <button id="nav-board" class="navbtn active" title="Board"><svg class="i"><use href="#i-board"/></svg><span class="lbl">Board</span></button>
     <button id="nav-orch" class="navbtn" title="Orchestrator"><svg class="i"><use href="#i-bot"/></svg><span class="lbl">Orchestrator</span></button>
@@ -172,6 +173,7 @@
   <section id="orch" class="view">
     <div class="task-body">
       <div class="workarea orch-main">
+        <div class="talk-pick"><div id="orch-bucket" class="segmented hidden" role="group" aria-label="Bucket"></div></div>
         <div class="orch-bar">
           <span class="orch-bar-l"><svg class="i"><use href="#i-bot"/></svg>Mode</span>
           <div id="orch-mode" class="segmented" role="group" aria-label="Mode"></div>
@@ -210,6 +212,7 @@
             <h3><svg class="i"><use href="#i-inbox"/></svg>Inbox</h3>
             <button id="inbox-new" class="ghost sm" title="Write a message to the inbox yourself"><svg class="i"><use href="#i-plus"/></svg>New</button>
           </div>
+          <div class="talk-pick"><div id="inbox-bucket" class="segmented hidden" role="group" aria-label="Bucket"></div></div>
           <div id="inbox-list" class="inbox-list"></div>
           <p class="hint">Messages arrive with <code>fride in "…"</code> or
             <code>POST /api/inbox</code>, from whatever you connect: a script,
@@ -274,6 +277,24 @@
       <h3 class="sh">Open on this computer</h3>
       <p class="hint">Stacks of other computers served on this one's localhost, port for port.</p>
       <div id="mirror-list" class="baselist"></div>
+    </div>
+  </section>
+
+  <!-- ---------------------------------------------------------- buckets (bucket-ui.js) -->
+  <section id="buckets" class="view">
+    <div class="page">
+      <div class="page-h">
+        <h2>Buckets</h2>
+        <p class="lede">A bucket is a set of tasks with an environment, logins and secrets of its
+          own. Each runs in a virtual machine, so what an agent does in one stays in it.
+          <b>default</b> is this FrIDE as it always was, on this computer, without a wall.</p>
+        <div class="page-actions">
+          <button id="bucket-new" class="primary sm"><svg class="i"><use href="#i-plus"/></svg>New bucket</button>
+        </div>
+      </div>
+      <div id="bucket-list" class="bucket-list"></div>
+      <h3 id="deleted-buckets-h" class="sh hidden">Deleted buckets</h3>
+      <div id="deleted-buckets" class="bucket-list"></div>
     </div>
   </section>
 
@@ -384,6 +405,7 @@
       </div>
       <button id="btn-review" class="ghost" popovertarget="reviewpop" title="Start an agent that reviews the merge requests of this task's branches"><svg class="i"><use href="#i-sparkle"/></svg>Agent review</button>
       <button id="btn-move" class="ghost hidden" title="Continue this task on another of your computers"><svg class="i"><use href="#i-move"/></svg>Continue on…</button>
+      <button id="btn-bucket" class="ghost hidden" title="Move this task into one of your buckets"><svg class="i"><use href="#i-layers"/></svg>Move to bucket…</button>
       <button id="btn-delete" class="danger" title="Delete this task and its workspace folder"><svg class="i"><use href="#i-trash"/></svg>Delete</button>
     </div>
 
@@ -647,6 +669,31 @@
   </div>
 </div>
 
+<!-- A new bucket, or the settings of one (bucket-ui.js). -->
+<div id="bucketpop" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="bucketpop-title">
+  <div class="modal-card">
+    <div class="modal-h"><h2 id="bucketpop-title">New bucket</h2></div>
+    <div id="bucketpop-body" class="modal-b"></div>
+    <div id="bucketpop-error" class="error pop-error" role="alert"></div>
+    <div class="modal-actions">
+      <button id="bucketpop-cancel" class="ghost" data-close>Cancel</button>
+      <button id="bucketpop-go" class="primary">Check</button>
+    </div>
+  </div>
+</div>
+
+<div id="bmovepop" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="bmove-title">
+  <div class="modal-card">
+    <div class="modal-h"><h2 id="bmove-title">Move to a bucket</h2></div>
+    <div id="bmove-body" class="modal-b"></div>
+    <div id="bmove-status" class="hint pop-error" role="status"></div>
+    <div class="modal-actions">
+      <button id="bmove-cancel" class="ghost" data-close>Cancel</button>
+      <button id="bmove-go" class="primary">Move it</button>
+    </div>
+  </div>
+</div>
+
 <!-- A confirmation, drawn by ask() in app.js. -->
 <div id="askpop" class="modal hidden" role="alertdialog" aria-modal="true" aria-labelledby="ask-title" data-light>
   <div class="modal-card narrow">
@@ -670,7 +717,9 @@
 
 <script src="/vendor/xterm.js"></script>
 <script src="/vendor/addon-fit.js"></script>
+<script src="/buckets.js"></script>
 <script src="/app.js"></script>
+<script src="/bucket-ui.js"></script>
 <script src="/review.js"></script>
 <script src="/quality.js"></script>
 <script src="/lessons.js"></script>

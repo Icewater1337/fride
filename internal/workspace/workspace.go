@@ -24,6 +24,7 @@ import (
 
 	"github.com/Icewater1337/fride/internal/agent"
 	"github.com/Icewater1337/fride/internal/config"
+	"github.com/Icewater1337/fride/internal/handed"
 	"github.com/Icewater1337/fride/internal/journal"
 )
 
@@ -938,6 +939,7 @@ func Remove(cfg *config.Config, slug string, force bool) ([]RemoveResult, error)
 		// below fails and the next read adopts the task straight back from the
 		// sidecar — a removal that reports success and does nothing.
 		_ = os.RemoveAll(filepath.Join(ws, ".fride"))
+		handed.Clear(cfg.StateDir, ws)
 		_ = os.Remove(ws) // only succeeds when empty, which is what we want
 	}
 	return res, nil

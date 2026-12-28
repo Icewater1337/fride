@@ -80,7 +80,7 @@ func TestComposeConfigKeepsEnvLiteral(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := composeCmd("fride-override-test", dir, []string{base, override}, "config", "--format", "json")
+	cmd := composeCmd("", "fride-override-test", dir, []string{base, override}, "config", "--format", "json")
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

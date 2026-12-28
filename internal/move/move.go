@@ -54,6 +54,7 @@ import (
 
 	"github.com/Icewater1337/fride/internal/agent"
 	"github.com/Icewater1337/fride/internal/config"
+	"github.com/Icewater1337/fride/internal/handed"
 	"github.com/Icewater1337/fride/internal/journal"
 	"github.com/Icewater1337/fride/internal/review"
 	"github.com/Icewater1337/fride/internal/store"
@@ -85,6 +86,8 @@ type Manifest struct {
 	// the snapshot under that id, and a branch that is busy here is then
 	// continued on a branch of the new id's own.
 	Source string `json:"source,omitempty"`
+	// NoEdits leaves the captured edits out of the archive (review.Capture).
+	NoEdits bool `json:"-"`
 
 	// aside is, per repository, where Detach set its worktree aside. It
 	// lives only in the source's memory, between Detach and Restore or Forget.
@@ -193,7 +196,7 @@ func Snapshot(cfg *config.Config, t *store.Task, from string) (*Manifest, error)
 		}
 		m.Repos = append(m.Repos, r)
 	}
-	root, err := rootFiles(m.Workspace, t.Repos)
+	root, err := rootFiles(m.Workspace, t.Repos, handed.Paths(cfg.StateDir))
 	if err != nil {
 		return nil, fmt.Errorf("listing the workspace's own files: %w", err)
 	}
@@ -215,8 +218,9 @@ const sidecarDir = ".fride"
 
 // rootFiles lists the regular files of the workspace outside the task's
 // repositories and its sidecar folder. Symlinks and other special files are
-// not carried, and so never deleted by Forget either.
-func rootFiles(ws string, repos []store.TaskRepo) ([]RootFile, error) {
+// not carried, and so never deleted by Forget either; nor are a bucket's
+// secrets.
+func rootFiles(ws string, repos []store.TaskRepo, secret map[string]bool) ([]RootFile, error) {
 	skip := map[string]bool{sidecarDir: true}
 	for _, r := range repos {
 		skip[r.Name] = true
@@ -236,7 +240,7 @@ func rootFiles(ws string, repos []store.TaskRepo) ([]RootFile, error) {
 			}
 			return nil
 		}
-		if !d.Type().IsRegular() {
+		if !d.Type().IsRegular() || secret[p] {
 			return nil
 		}
 		fi, err := d.Info()
@@ -330,7 +334,7 @@ func WriteArchive(w io.Writer, cfg *config.Config, m *Manifest, have map[string]
 	rdir := review.Dir(cfg, m.Task.Slug)
 	if entries, err := os.ReadDir(rdir); err == nil {
 		for _, e := range entries {
-			if !e.IsDir() && !strings.HasSuffix(e.Name(), ".tmp") {
+			if !e.IsDir() && !strings.HasSuffix(e.Name(), ".tmp") && !(m.NoEdits && e.Name() == "edits.jsonl") {
 				if err := addFile(tw, "review/"+e.Name(), filepath.Join(rdir, e.Name())); err != nil {
 					return err
 				}
@@ -501,6 +505,61 @@ func checkWorktree(repo, wt string) error {
 		return nil
 	}
 	return fmt.Errorf("%s exists but is not a working worktree of the repository, and git worktree repair did not fix it", wt)
+}
+
+// State is what a task's worktree holds: the commit it is at, and the tree of
+// everything in it that is not ignored, committed or not.
+type State struct {
+	Head string `json:"head"`
+	Tree string `json:"tree"`
+}
+
+// States is what a task that travels has to look like where it arrives.
+func (m *Manifest) States(cfg *config.Config) (map[string]State, error) {
+	out := map[string]State{}
+	for _, r := range m.Repos {
+		main, ok := cfg.Repo(r.Name)
+		if !ok {
+			return nil, fmt.Errorf("%s: not a repository here", r.Name)
+		}
+		s, err := stateOf(main.Main, r.Head, r.WIP)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", r.Name, err)
+		}
+		out[r.Name] = s
+	}
+	return out, nil
+}
+
+// Look is what a task's worktrees hold now.
+func Look(cfg *config.Config, t *store.Task) (map[string]State, error) {
+	out := map[string]State{}
+	for _, r := range t.Repos {
+		wt := cfg.RepoDir(t.Slug, r.Name)
+		head, err := git(wt, nil, "rev-parse", "HEAD")
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", r.Name, err)
+		}
+		c, err := wip.Commit(wt, head, "FrIDE: a look at "+t.Slug)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", r.Name, err)
+		}
+		s, err := stateOf(wt, head, c)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", r.Name, err)
+		}
+		out[r.Name] = s
+	}
+	return out, nil
+}
+
+func stateOf(dir, head, wip string) (State, error) {
+	c := head
+	if wip != "" {
+		c = wip
+	}
+	tree, err := git(dir, nil, "rev-parse", "--verify", c+"^{tree}")
+	return State{Head: head, Tree: tree}, err
 }
 
 // Restore puts the worktrees back after a failed move: those Detach set aside

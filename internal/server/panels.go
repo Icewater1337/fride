@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Icewater1337/fride/internal/files"
+	"github.com/Icewater1337/fride/internal/handed"
 	"github.com/Icewater1337/fride/internal/panels"
 	"github.com/Icewater1337/fride/internal/procgroup"
 )
@@ -27,6 +29,67 @@ import (
 // panelHeader names the panel a relayed API call came from.
 const panelHeader = "X-Fride-Panel"
 
+// pollHeader marks the repeated fetch of a topic that panels follow. The first
+// one is in the audit log.
+const pollHeader = "X-Fride-Poll"
+
+// panelOf is the panel a call came from, "" for a call that is not a panel's,
+// and the address of the bucket it lives in: a panel of the bucket work calls
+// itself "@work/<id>".
+func panelOf(r *http.Request) (at, id string) {
+	id = r.Header.Get(panelHeader)
+	if strings.HasPrefix(id, "@") {
+		at, id, _ = strings.Cut(id, "/")
+	}
+	return at, id
+}
+
+// panelMay keeps a panel in its bucket. A panel is code that one bucket's
+// orchestrator wrote, from what it read there, and it runs in the one page
+// that can reach them all. The page sets the header, the panel cannot.
+func panelMay(r *http.Request) error {
+	at, id := panelOf(r)
+	if at == "" && id == "" {
+		return nil
+	}
+	path := r.URL.Path
+	if at != "" {
+		if strings.HasPrefix(path, "/api/node/"+at+"/") {
+			return nil
+		}
+		return fmt.Errorf("a panel of the bucket %s reaches only that bucket", at[1:])
+	}
+	node, _, _ := strings.Cut(strings.TrimPrefix(path, "/api/node/"), "/")
+	first, _, _ := strings.Cut(strings.TrimPrefix(path, "/api/"), "/")
+	if first == "buckets" || first == "deleted-buckets" || first == "signin" || first == "places" ||
+		strings.HasPrefix(path, "/api/node/") && strings.Contains(node, "@") {
+		return errOtherBucket
+	}
+	return nil
+}
+
+var errOtherBucket = errors.New("a panel reaches only the bucket it was made in")
+
+// mayReach is panelMay for an address that a request names in its body. Your
+// other computers do not reach the buckets of this one either.
+func mayReach(r *http.Request, to string) error {
+	switch _, id := panelOf(r); {
+	case !strings.Contains(to, "@"):
+	case id != "":
+		return errOtherBucket
+	case r.Context().Value(overFleet{}) != nil:
+		return errors.New("only at the computer itself can a task move into one of its buckets")
+	}
+	return nil
+}
+
+// overFleet marks a request that came from another computer of the fleet.
+type overFleet struct{}
+
+// fromPanel reports whether a call is a panel's of this FrIDE itself, whose
+// answers leave out the other buckets.
+func fromPanel(r *http.Request) bool { _, id := panelOf(r); return id != "" }
+
 // maxAuditLog is where the audit log is rotated to audit.log.1.
 const maxAuditLog = 4 << 20
 
@@ -37,7 +100,7 @@ var auditMu sync.Mutex
 // written by a model that may have read something it should not have obeyed.
 func (s *Server) auditPanel(r *http.Request) {
 	id := r.Header.Get(panelHeader)
-	if id == "" {
+	if id == "" || r.Header.Get(pollHeader) != "" {
 		return
 	}
 	log.Printf("panel %s: %s %s", clipLabel(id), r.Method, r.URL.Path)
@@ -205,13 +268,13 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, fmt.Errorf("cmd is empty"))
 		return
 	}
-	dir, env := s.cfg.WorkspaceRoot, []string(nil)
+	dir, env := s.cfg.WorkspaceRoot, handed.Add(nil, "")
 	if req.Task != "" {
 		if _, err := s.st.Get(req.Task); err != nil {
 			writeErr(w, 404, err)
 			return
 		}
-		dir, env = s.cfg.WorkspaceDir(req.Task), s.taskGitEnv(req.Task)
+		dir, env = s.cfg.WorkspaceDir(req.Task), s.taskEnv(req.Task)
 	}
 	if req.Dir != "" {
 		d, err := files.SafeJoin(dir, req.Dir)
