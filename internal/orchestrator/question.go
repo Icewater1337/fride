@@ -101,6 +101,16 @@ func containsFold(list []string, s string) bool {
 	return false
 }
 
+// askable makes a question one that can be put to someone (#340, #381): with
+// an empty say it asks its details, and with neither nobody is asked, so
+// nothing waits on them. The top-level reply and every report share it.
+func askable(needsUser *bool, say, details *string) {
+	if *needsUser && strings.TrimSpace(*say) == "" {
+		*say, *details = *details, ""
+		*needsUser = strings.TrimSpace(*say) != ""
+	}
+}
+
 // addQuestion appends what the orchestrator asks the owner: the text cut to
 // a question, its options, and the rest in details. Called with the lock
 // held.

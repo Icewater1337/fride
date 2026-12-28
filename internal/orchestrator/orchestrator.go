@@ -615,12 +615,7 @@ func (o *Orchestrator) think(ctx context.Context, gen int, input string, tr turn
 		seen(time.Now())
 	}
 	o.lastErr = ""
-	// A question needs text to be put to anyone (#340): with an empty say it is
-	// the details, and with neither nobody is asked, so nothing waits on them.
-	if reply.NeedsUser && strings.TrimSpace(reply.Say) == "" {
-		reply.Say, reply.Details = reply.Details, ""
-		reply.NeedsUser = strings.TrimSpace(reply.Say) != ""
-	}
+	askable(&reply.NeedsUser, &reply.Say, &reply.Details)
 	about := tr.threads()
 	var unreached bool // a say for several threads, which none of them gets
 	if tr.origin != fromInbox {
@@ -633,12 +628,13 @@ func (o *Orchestrator) think(ctx context.Context, gen int, input string, tr turn
 	}
 	var asked []int // the threads a report has a question for
 	for _, r := range reply.Reports {
+		askable(&r.NeedsUser, &r.Say, &r.Details)
 		if r.NeedsUser {
 			o.addQuestion(r.Task, r.Say, r.Options, r.Details)
 		} else {
 			o.addTo(RoleOrchestrator, r.Task, r.Say)
 		}
-		if r.NeedsUser && strings.TrimSpace(r.Say) != "" {
+		if r.NeedsUser {
 			asked = append(asked, o.threadsFor(r.Task)...)
 		}
 	}
