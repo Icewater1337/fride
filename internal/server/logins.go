@@ -105,7 +105,9 @@ func (s *Server) prepare(ctx context.Context, b bucket.Bucket, h *bucket.Hello) 
 			h.Tokens[id.ID] = "" // its login is kept here, and there is none
 		}
 	}
-	return nil
+	var err error
+	h.Secrets, err = s.secretsOf(b)
+	return err
 }
 
 // checkLogins is how often a server is asked whether it still takes a login.

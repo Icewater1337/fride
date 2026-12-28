@@ -8,6 +8,7 @@ import (
 
 	"github.com/Icewater1337/fride/internal/forge"
 	"github.com/Icewater1337/fride/internal/gitid"
+	"github.com/Icewater1337/fride/internal/handed"
 	"github.com/Icewater1337/fride/internal/store"
 
 	"github.com/Icewater1337/fride/internal/journal"
@@ -68,7 +69,7 @@ func (s *Server) prRef(t *store.Task) func(url string) (string, *forge.Ref) {
 					continue
 				}
 				ref, err := s.prs.watch.Client.Ref(ctx, forge.Target{Repo: r.Name, Dir: dir, Branch: r.Branch,
-					Kind: kind, Host: host, Project: project, Env: env}, url)
+					Kind: kind, Host: host, Project: project, Env: handed.AddForge(env, t.Slug, r.Name)}, url)
 				if err == nil {
 					a = answer{r.Name, ref}
 					break

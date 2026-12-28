@@ -95,7 +95,8 @@ func newLab(t *testing.T, lasts time.Duration) *lab {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const claude = "#!/bin/sh\necho \"claude was started with: $*\"\nexec sleep 1000\n"
+	const claude = "#!/bin/sh\necho \"claude was started with: $*\"\n" +
+		`echo "its login: $(printf %s "$CLAUDE_CODE_OAUTH_TOKEN" | git hash-object --stdin)"` + "\nexec sleep 1000\n"
 	if err := errors.Join(os.MkdirAll(tools, 0o755), standin.Install(tools, exe),
 		os.WriteFile(filepath.Join(tools, "claude"), []byte(claude), 0o755)); err != nil {
 		t.Fatal(err)

@@ -34,6 +34,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/Icewater1337/fride/internal/handed"
 )
 
 // Scope is how one service is provided to a task.
@@ -238,7 +240,8 @@ func hostPorts(s string) []int {
 	return out
 }
 
-func composeCmd(project, dir string, files []string, args ...string) *exec.Cmd {
+// slug is the task it is for, "" for the shared containers.
+func composeCmd(slug, project, dir string, files []string, args ...string) *exec.Cmd {
 	argv := []string{"compose", "-p", project}
 	for _, f := range files {
 		argv = append(argv, "-f", f)
@@ -247,7 +250,9 @@ func composeCmd(project, dir string, files []string, args ...string) *exec.Cmd {
 		argv = append(argv, "--project-directory", dir)
 	}
 	argv = append(argv, args...)
-	return exec.Command("docker", argv...)
+	cmd := exec.Command("docker", argv...)
+	cmd.Env = handed.Add(os.Environ(), slug)
+	return cmd
 }
 
 // writeOverride generates the compose override for this task's own containers:
@@ -346,7 +351,7 @@ func Up(p Plan) ([]Resolution, []string, error) {
 	}
 	if len(shared) > 0 {
 		n := names(shared)
-		cmd := composeCmd(p.sharedProject(), p.sharedDir(), p.Files, append([]string{"up", "-d", "--wait", "--no-deps"}, n...)...)
+		cmd := composeCmd("", p.sharedProject(), p.sharedDir(), p.Files, append([]string{"up", "-d", "--wait", "--no-deps"}, n...)...)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			warnings = append(warnings, fmt.Sprintf("shared containers (%s) failed to start: %s", strings.Join(n, ", "), trim(out)))
 		}
@@ -354,7 +359,7 @@ func Up(p Plan) ([]Resolution, []string, error) {
 	if len(sharedOneShot) > 0 {
 		n := names(sharedOneShot)
 		// No --wait: these exit on success, which --wait reports as a failure.
-		cmd := composeCmd(p.sharedProject(), p.sharedDir(), p.Files, append([]string{"up", "-d", "--no-deps"}, n...)...)
+		cmd := composeCmd("", p.sharedProject(), p.sharedDir(), p.Files, append([]string{"up", "-d", "--no-deps"}, n...)...)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			warnings = append(warnings, fmt.Sprintf("%s failed: %s", strings.Join(n, ", "), trim(out)))
 		}
@@ -375,14 +380,14 @@ func Up(p Plan) ([]Resolution, []string, error) {
 		files := append(append([]string(nil), p.Files...), override)
 		if len(long) > 0 {
 			n := names(long)
-			cmd := composeCmd(p.Project(), p.taskDir(), files, append([]string{"up", "-d", "--wait", "--no-deps"}, n...)...)
+			cmd := composeCmd(p.Slug, p.Project(), p.taskDir(), files, append([]string{"up", "-d", "--wait", "--no-deps"}, n...)...)
 			if out, err := cmd.CombinedOutput(); err != nil {
 				warnings = append(warnings, fmt.Sprintf("task containers (%s) failed to start: %s", strings.Join(n, ", "), trim(out)))
 			}
 		}
 		if len(once) > 0 {
 			n := names(once)
-			cmd := composeCmd(p.Project(), p.taskDir(), files, append([]string{"up", "-d", "--no-deps"}, n...)...)
+			cmd := composeCmd(p.Slug, p.Project(), p.taskDir(), files, append([]string{"up", "-d", "--no-deps"}, n...)...)
 			if out, err := cmd.CombinedOutput(); err != nil {
 				warnings = append(warnings, fmt.Sprintf("%s failed: %s", strings.Join(n, ", "), trim(out)))
 			}

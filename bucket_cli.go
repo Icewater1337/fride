@@ -42,20 +42,21 @@ func openVault(stateDir string) *vault.Vault {
 
 // tokenCommand is the command that prints a login's token, which a sandbox's
 // proxy runs whenever it needs it: `fride bucket token --home <dir> <bucket>
-// <login> <machine>`. So the token itself is in no file and not in the sandboxes' own
-// store, and one that was renewed needs no telling.
+// <login> <machine>`. So the token itself is in no file and not in the sandboxes'
+// own store, and one that was renewed needs no telling. A guarded secret is
+// asked for the same way, by its bucket.SecretInfo.TokenID.
 func tokenCommand(exe, stateDir string) func(bucketID, login, machine string) string {
 	return func(bucketID, login, machine string) string {
 		pre := ""
 		if f := os.Getenv(vault.KeyFileEnv); f != "" {
 			pre = "/usr/bin/env " + vault.KeyFileEnv + "=" + shellQuote(f) + " "
 		}
-		return pre + shellQuote(exe) + " bucket token --home " + shellQuote(stateDir) + " " + bucketID + " " + login + " " + machine
+		return pre + shellQuote(exe) + " bucket token --home " + shellQuote(stateDir) + " " + bucketID + " " + shellQuote(login) + " " + machine
 	}
 }
 
 func cmdBucket(cfg *config.Config, args []string) {
-	usage := errors.New("usage: fride bucket list | new | start <bucket> | stop <bucket> | sign-in <bucket> [<login> | --add] | delete <bucket> | restore <deleted>")
+	usage := errors.New("usage: fride bucket list | new | start <bucket> | stop <bucket> | sign-in <bucket> [<login> | --add] | secret <bucket> … | delete <bucket> | restore <deleted>")
 	if len(args) == 0 {
 		args = []string{"list"}
 	}
@@ -82,19 +83,31 @@ func cmdBucket(cfg *config.Config, args []string) {
 			rest, login = rest[:1], rest[1]
 		}
 		bucketSignIn(one(rest), login, add)
+	case "secret", "secrets":
+		bucketSecret(args[1:])
 	case "delete", "rm":
 		confirm, rest := flagValue(args[1:], "--confirm")
 		bucketRm(one(rest), confirm)
 	case "restore":
 		var b bucketInfo
 		check(serverCall("POST", "/api/deleted-buckets/"+url.PathEscape(one(args[1:]))+"/restore", nil, &b, time.Minute))
-		fmt.Printf("%s is back, asleep. Its logins are not kept: fride bucket sign-in %s\n", b.Label, b.ID)
+		fmt.Printf("%s is back, asleep. Its logins and secrets are not kept: fride bucket sign-in %s\n", b.Label, b.ID)
 	case "token": // internal: tokenCommand
 		home, rest := flagValue(args[1:], "--home")
-		if home == "" || len(rest) != 3 || !bucket.ValidID(rest[0]) || !settings.ValidGitID(rest[1]) {
+		if home == "" || len(rest) != 3 || !bucket.ValidID(rest[0]) {
 			check(usage)
 		}
 		check(bucket.HasMachine(home, rest[0], rest[2]))
+		if key, ok := strings.CutPrefix(rest[1], vault.Secret("")); ok {
+			v, err := openVault(home).Get(rest[0], vault.Secret(key))
+			check(err)
+			_, err = os.Stdout.Write(v)
+			check(err)
+			return
+		}
+		if !settings.ValidGitID(rest[1]) {
+			check(usage)
+		}
 		l, err := signin.Read(openVault(home), rest[0], rest[1])
 		check(err)
 		fmt.Print(l.Token)

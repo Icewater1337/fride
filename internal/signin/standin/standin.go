@@ -124,6 +124,13 @@ func (s *Server) Tokens() (out []string) {
 	return out
 }
 
+// PushesNow are the pushes so far.
+func (s *Server) PushesNow() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.Pushes)
+}
+
 // EndAll makes every login of the server invalid, as an administrator could.
 func (s *Server) EndAll() {
 	s.mu.Lock()

@@ -52,6 +52,9 @@ type Status struct {
 // NewKeeper keeps logins in v.
 func NewKeeper(v *vault.Vault) *Keeper { return &Keeper{vault: v, known: map[string]*kept{}} }
 
+// Vault is where the logins are kept, for what else a bucket has there.
+func (k *Keeper) Vault() *vault.Vault { return k.vault }
+
 func (k *Keeper) at(bucket, id string) *kept {
 	k.mu.Lock()
 	defer k.mu.Unlock()

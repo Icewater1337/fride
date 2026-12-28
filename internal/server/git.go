@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Icewater1337/fride/internal/gitid"
+	"github.com/Icewater1337/fride/internal/handed"
 	"github.com/Icewater1337/fride/internal/settings"
 )
 
@@ -32,6 +33,10 @@ func (s *Server) taskGitEnv(slug string) []string {
 	}
 	return env
 }
+
+// taskEnv is what a task's programs get on top of FrIDE's own environment: the
+// git identity, and in a bucket the secrets that are for this task.
+func (s *Server) taskEnv(slug string) []string { return handed.Add(s.taskGitEnv(slug), slug) }
 
 // checkGitIdentity refuses an identity a request names that does not exist,
 // before the request is queued: by the time a task is created from it, the

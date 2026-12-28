@@ -181,6 +181,29 @@ func TestSandboxWalls(t *testing.T) {
 	plan := task("private", "Quiet plan")
 	f.shell("@private", plan, "echo quiet-marker-77 > notes.txt; (cd backend && echo quiet-marker-77 > a && git add a && git commit -qm quiet-marker-77)")
 
+	// private's other secrets. They are in its memory and on none of its disks;
+	// a guarded one is not in there at all.
+	key, print := newSSHKey(t)
+	for _, s := range []map[string]any{
+		{"kind": "env", "name": "PLAIN", "value": "hush-variable"},
+		{"kind": "env", "name": "GUARDED", "value": "hush-guarded", "hosts": []string{"api.example.com"}},
+		{"kind": "file", "name": ".env", "value": "hush-file\n", "repo": ""},
+		{"kind": "claude", "value": "sk-ant-oat01-hush-claude"},
+		{"kind": "ssh", "name": "git.private.example.com", "value": key},
+	} {
+		f.call("PUT", "/api/buckets/private/secrets", s, nil)
+	}
+	hidden := f.shell("@private", plan, `clear; h() { printf %s "$1" | git hash-object --stdin; }; echo "plain=$(h "$PLAIN") claude=$(h "$CLAUDE_CODE_OAUTH_TOKEN")"; `+
+		`echo "guarded=$GUARDED"; echo "file=$(git hash-object --stdin < .env) on $(stat -f -c %T "$(readlink -f .env)")"; ssh-add -l; `+
+		`grep -c hasCompletedOnboarding ~/.claude.json; `+
+		`echo "disk: $(sudo grep -rlsF hush- / --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev --exclude-dir=usr | tr '\n' ' ')."`)
+	for _, want := range []string{"plain=" + hashOf("hush-variable"), "claude=" + hashOf("sk-ant-oat01-hush-claude"), "guarded=fride-guarded-",
+		"file=" + hashOf("hush-file\n") + " on tmpfs", print, "disk: ."} {
+		if !strings.Contains(hidden, want) {
+			t.Errorf("private's secrets: no %q in\n%s", want, hidden)
+		}
+	}
+
 	// Three workspaces of work at once, in the same machine.
 	var slugs []string
 	for _, n := range []string{"One", "Two", "Three"} {
@@ -261,18 +284,28 @@ func TestSandboxWalls(t *testing.T) {
 	if strings.Contains(got, secret("work")) || !strings.Contains(got, "standin fride-guarded-") {
 		t.Errorf("work's login:\n%s", got)
 	}
+	// Nothing of private's secrets, for root either.
+	if out := sbx(t, box["work"], `echo "all: $(grep -rlsF -e hush- /home /root /etc /tmp /run /dev/shm; cat /proc/[0-9]*/environ | tr '\0' '\n' | grep -v '^_=' | grep -F hush-)."`, "sudo", "-E"); !strings.Contains(out, "all: .") {
+		t.Errorf("work has something of private's: %s", out)
+	}
 	// Outside, sbx gets it for the bucket's own machine and for no other.
-	token := func(machine string) (string, error) {
-		cmd := exec.Command(filepath.Join(filepath.Dir(home), "fride"), "bucket", "token", "--home", home, "work", "forge", machine)
+	token := func(id, name, machine string) (string, error) {
+		cmd := exec.Command(filepath.Join(filepath.Dir(home), "fride"), "bucket", "token", "--home", home, id, name, machine)
 		cmd.Env = append(os.Environ(), vault.KeyFileEnv+"="+keys)
 		out, err := cmd.Output()
 		return string(out), err
 	}
-	if out, err := token(box["work"]); err != nil || out != secret("work") {
+	if out, err := token("work", "forge", box["work"]); err != nil || out != secret("work") {
 		t.Errorf("the login is not handed out: %v", err)
 	}
-	if out, err := token(box["private"]); err == nil || out != "" {
+	if out, err := token("private", "secret/env//GUARDED", box["private"]); err != nil || out != "hush-guarded" {
+		t.Errorf("the guarded secret is not handed out: %v", err)
+	}
+	if out, err := token("work", "forge", box["private"]); err == nil || out != "" {
 		t.Error("the login is handed out to another bucket's machine")
+	}
+	if out, err := token("private", "secret/env//GUARDED", box["work"]); err == nil || out != "" {
+		t.Error("the guarded secret is handed out to another bucket's machine")
 	}
 	// And the front is as it was.
 	if code, b := f.try("GET", "/api/node/@private/tasks", nil); code != 200 || !bytes.Contains(b, []byte(plan)) {

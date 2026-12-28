@@ -47,6 +47,7 @@ import (
 	"github.com/Icewater1337/fride/internal/atomicfile"
 	"github.com/Icewater1337/fride/internal/config"
 	"github.com/Icewater1337/fride/internal/gitid"
+	"github.com/Icewater1337/fride/internal/handed"
 	"github.com/Icewater1337/fride/internal/ide"
 	"github.com/Icewater1337/fride/internal/infra"
 	"github.com/Icewater1337/fride/internal/mem"
@@ -302,6 +303,7 @@ func rebaseBranches(cfg *config.Config, slug string, o TaskOpts) []string {
 	if err != nil {
 		return []string{"not rebased: " + err.Error()}
 	}
+	env = handed.Add(env, slug)
 	var notes []string
 	for _, r := range o.Repos {
 		dir := cfg.RepoDir(slug, r.Name)
@@ -352,6 +354,7 @@ func (p *Plan) applyFiles(r *Resolved) ([]string, error) {
 				return warnings, err
 			}
 		}
+		path = handed.Through(p.cfg.StateDir, path)
 		keys := make([]string, 0, len(r.Spec.Files[f]))
 		for k := range r.Spec.Files[f] {
 			keys = append(keys, k)
@@ -425,7 +428,7 @@ func spawn(cfg *config.Config, p *Plan, r *Resolved) (string, error) {
 	cmd := exec.Command(self, "_run", p.Slug, r.Name)
 	cmd.Dir = r.Dir
 	cmd.Stdout, cmd.Stderr = lf, lf
-	cmd.Env = append(os.Environ(), "FRIDE_HOME="+cfg.StateDir)
+	cmd.Env = append(handed.Add(os.Environ(), p.Slug), "FRIDE_HOME="+cfg.StateDir)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // own group, so stop can signal the whole tree
 	if err := cmd.Start(); err != nil {
 		return "", err

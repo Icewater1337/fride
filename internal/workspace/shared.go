@@ -15,6 +15,7 @@ import (
 
 	"github.com/Icewater1337/fride/internal/atomicfile"
 	"github.com/Icewater1337/fride/internal/config"
+	"github.com/Icewater1337/fride/internal/handed"
 	"golang.org/x/sys/unix"
 )
 
@@ -311,6 +312,9 @@ func shareOne(cfg *config.Config, repo config.Repo, line string, order []string,
 		return false, []string{fmt.Sprintf("%s: the main checkout's was not merged: %v", key, err)}
 	}
 	for _, ws := range order {
+		if handed.Link(cfg.StateDir, filepath.Join(cfg.RepoDir(ws, repo.Name), line)) != "" {
+			continue // a secret of the bucket, for that task and not to be shared
+		}
 		f, err := readKV(filepath.Join(cfg.RepoDir(ws, repo.Name), line))
 		if err != nil {
 			notes = append(notes, fmt.Sprintf("%s in workspace %s was not merged: %v", key, ws, err))

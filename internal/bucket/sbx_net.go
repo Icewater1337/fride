@@ -30,9 +30,9 @@ var gitHubHosts = []string{
 	"objects.githubusercontent.com", "raw.githubusercontent.com", "release-assets.githubusercontent.com",
 }
 
-// ownHosts are the hosts a bucket names itself: of its git logins and
+// ownHosts are the hosts a bucket names itself: of its secrets, git logins and
 // repositories, and its network list.
-func ownHosts(b Bucket) []string {
+func ownHosts(b Bucket, secrets ...Secret) []string {
 	var out []string
 	add := func(h string) {
 		if settings.HostKey(h) == "github.com" {
@@ -53,6 +53,11 @@ func ownHosts(b Bucket) []string {
 					add(pu.Host)
 				}
 			}
+		}
+	}
+	for _, s := range secrets {
+		for _, h := range s.SecretHosts() {
+			add(h)
 		}
 	}
 	return append(out, b.Network...)
@@ -105,7 +110,7 @@ var serviceHosts = map[string][]string{
 // a host one of them covers is left out, and named in left; where the bucket
 // itself asked for that host, that is an error. The rules are right with an
 // error too: they are then those that may stay.
-func rulesFor(b Bucket, everyone sbxSecrets, allow map[string]string) (rules, left []string, err error) {
+func rulesFor(b Bucket, secrets []Secret, everyone sbxSecrets, allow map[string]string) (rules, left []string, err error) {
 	var taken []string
 	var errs []error
 	for _, s := range everyone.Services {
@@ -133,7 +138,7 @@ func rulesFor(b Bucket, everyone sbxSecrets, allow map[string]string) (rules, le
 		}
 		return err
 	}
-	for _, h := range ownHosts(b) {
+	for _, h := range ownHosts(b, secrets...) {
 		if isTaken(h) {
 			errs = append(errs, Needs{{Text: fmt.Sprintf("Docker Sandboxes holds a login for %s that all sandboxes use; this bucket would act with it. Remove it, or give it to the sandbox it is for (--sandbox)", h),
 				Command: "sbx secret ls -g"}})
@@ -189,7 +194,7 @@ func ruleChanges(have []sbxRule, sandbox string, want []string) (add, drop, fixe
 
 // closeNetwork takes from the sandbox's rules what the bucket may not reach
 // (any more), also when something else is wrong. open then adds what is new.
-func (p *SbxPlace) closeNetwork(ctx context.Context, sandbox string, b Bucket) (open func() error, left []string, err error) {
+func (p *SbxPlace) closeNetwork(ctx context.Context, sandbox string, b Bucket, secrets []Secret) (open func() error, left []string, err error) {
 	out, err := p.run(ctx, nil, "secret", "ls", "-g", "--json")
 	if err != nil {
 		return nil, nil, err
@@ -198,7 +203,7 @@ func (p *SbxPlace) closeNetwork(ctx context.Context, sandbox string, b Bucket) (
 	if !ok {
 		return nil, nil, errUnreadable("secret ls")
 	}
-	want, left, err := rulesFor(b, everyone, p.allow)
+	want, left, err := rulesFor(b, secrets, everyone, p.allow)
 	errs := []error{err}
 	if out, err = p.run(ctx, nil, "policy", "ls", "--json"); err != nil {
 		return nil, nil, err
@@ -231,31 +236,48 @@ func (p *SbxPlace) closeNetwork(ctx context.Context, sandbox string, b Bucket) (
 // placeholderPrefix marks what stands for a token in a bucket.
 const placeholderPrefix = "fride-guarded-"
 
-// takeLogins takes from the sandbox the logins the bucket does not have (any
-// more). give then gives it the bucket's, without their tokens: inside, a
-// login's token is a placeholder, and sbx puts the real one into the requests
-// to that login's host on their way out. It asks the command Token for the
-// real one each time, so a renewed token needs nothing here. stand are the
-// placeholders by identity.
-func (p *SbxPlace) takeLogins(ctx context.Context, sandbox string, b Bucket, tokens map[string]string) (give func() error, stand map[string]string, err error) {
-	out, err := p.run(ctx, nil, "secret", "ls", "--sandbox", sandbox, "--json")
-	if err != nil {
-		return nil, nil, err
-	}
-	have, ok := sbxSecretNames(out)
-	if !ok {
-		return nil, nil, errUnreadable("secret ls")
-	}
-	stand = map[string]string{}
-	hosts := map[string][]string{} // by placeholder
-	for _, id := range b.Git.Identities {
-		if tokens[id.ID] != "" {
-			stand[id.ID] = placeholder(sandbox, id.ID)
-			hosts[stand[id.ID]] = loginHosts(id.Host)
+// guard is something whose value stays outside of the sandbox.
+type guard struct {
+	id    string   // what the command Token calls it: an identity, or a secret's TokenID
+	label string   // for errors
+	hosts []string // sorted
+}
+
+// guards are what a bucket has of these.
+func guards(h Hello) (out []guard) {
+	for _, id := range h.Bucket.Git.Identities {
+		if h.Tokens[id.ID] != "" {
+			out = append(out, guard{id: id.ID, label: "the login " + id.ID, hosts: loginHosts(id.Host)})
 		}
 	}
+	for _, s := range h.Secrets {
+		if hosts := s.Guarded(h.Bucket); len(hosts) > 0 {
+			out = append(out, guard{id: s.TokenID(), label: s.Label(), hosts: hosts})
+		}
+	}
+	return out
+}
+
+// takeGuarded takes from the sandbox what the bucket does not have (any more).
+// give then gives it the bucket's, without the values: inside, there is a
+// placeholder, and sbx puts the real value into the requests to its hosts on
+// their way out. It asks the command Token for the real one each time, so a
+// renewed token needs nothing here.
+func (p *SbxPlace) takeGuarded(ctx context.Context, sandbox string, b Bucket, have []guard) (give func() error, err error) {
+	out, err := p.run(ctx, nil, "secret", "ls", "--sandbox", sandbox, "--json")
+	if err != nil {
+		return nil, err
+	}
+	is, ok := sbxSecretNames(out)
+	if !ok {
+		return nil, errUnreadable("secret ls")
+	}
+	hosts := map[string][]string{} // by placeholder
+	for _, g := range have {
+		hosts[placeholder(sandbox, g.id)] = g.hosts
+	}
 	var errs []error
-	for _, c := range have.Custom {
+	for _, c := range is.Custom {
 		if !strings.HasPrefix(c.Placeholder, placeholderPrefix) || slices.Equal(slices.Sorted(slices.Values(c.Targets)), hosts[c.Placeholder]) {
 			continue
 		}
@@ -264,28 +286,25 @@ func (p *SbxPlace) takeLogins(ctx context.Context, sandbox string, b Bucket, tok
 		}
 	}
 	return func() error {
-		for _, id := range b.Git.Identities {
-			if stand[id.ID] == "" {
-				continue
-			}
+		for _, g := range have {
 			args := []string{"secret", "set-custom", "--sandbox", sandbox}
-			for _, h := range loginHosts(id.Host) {
+			for _, h := range g.hosts {
 				args = append(args, "--host", h)
 			}
-			if _, err := p.run(ctx, nil, append(args, "--placeholder", stand[id.ID], "--command", p.Token(b.ID, id.ID, sandbox))...); err != nil {
-				return fmt.Errorf("the login %s: %w", id.ID, err)
+			if _, err := p.run(ctx, nil, append(args, "--placeholder", placeholder(sandbox, g.id), "--command", p.Token(b.ID, g.id, sandbox))...); err != nil {
+				return fmt.Errorf("%s: %w", g.label, err)
 			}
 		}
 		return nil
-	}, stand, errors.Join(errs...)
+	}, errors.Join(errs...)
 }
 
-// placeholder is what stands for a login's token in a sandbox. It is always
+// placeholder is what stands for a guarded value in a sandbox. It is always
 // the same, so that what wrote it down inside goes on working after a restart.
 // It needs no secrecy: it means something only in requests of that sandbox,
 // whose workspaces share the login anyway.
-func placeholder(sandbox, login string) string {
-	sum := sha256.Sum256([]byte(sandbox + "/" + login))
+func placeholder(sandbox, id string) string {
+	sum := sha256.Sum256([]byte(sandbox + "/" + id))
 	return placeholderPrefix + hex.EncodeToString(sum[:20])
 }
 

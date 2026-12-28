@@ -134,7 +134,7 @@ function renderTalkPick(which, reload) {
 /* ------------------------------------------------------------------ the page */
 
 function bucketWarnings(b) {
-  const out = Object.values(b.logins || {}).map(l => l.warning).filter(Boolean);
+  const out = Object.values(b.logins || {}).map(l => l.warning).filter(Boolean).concat((b.info || {}).problems || []);
   if (b.error) out.unshift(b.error);
   return out;
 }
@@ -185,6 +185,7 @@ function bucketRow(b) {
     if (b.commit) facts.push(`commits as ${b.commit.name} <${b.commit.email}>`);
     facts.push((b.repos || []).length ? (b.repos.length === 1 ? '1 repository' : b.repos.length + ' repositories') : 'no repositories yet');
     if (!((b.git || {}).identities || []).length) facts.push('no git login, so nothing is pushed');
+    if (b.secrets) facts.push(b.secrets === 1 ? '1 secret' : b.secrets + ' secrets');
   }
   main.appendChild(el('div', 'hint', facts.join(' · ')));
   for (const id of (b.git || {}).identities || []) {
@@ -199,6 +200,7 @@ function bucketRow(b) {
     main.appendChild(line);
   }
   if (b.error) main.appendChild(el('div', 'warn', b.error));
+  for (const p of (b.info || {}).problems || []) main.appendChild(el('div', 'warn', 'A secret was not handed over: ' + p));
   for (const r of ((b.info || {}).repos || []).filter(r => r.state !== 'ready')) {
     main.appendChild(el('div', 'instrow' + (r.state === 'failed' ? ' err' : ''), r.state === 'failed' ? `${r.name} could not be cloned: ${r.error}` : `${r.name}: cloning…`));
   }
@@ -249,7 +251,7 @@ function deletedRow(d) {
   row.appendChild(elt('div', 'bucket-acts',
     button('Restore', 'ghost sm', async () => {
       await api.post('/api/deleted-buckets/' + encodeURIComponent(d.entry) + '/restore', {});
-      toast(`${label} is back. Its logins are not kept: sign in again before it can push.`, 'ok', 8000);
+      toast(`${label} is back. Its logins and secrets are not kept: sign in again before it can push.`, 'ok', 8000);
       await loadBucketPage();
     }, 'history'),
     button('Delete for good', 'danger sm', async () => {
@@ -270,7 +272,7 @@ async function renameDefault(b) {
 async function deleteBucket(b) {
   const typed = textInput('', b.label);
   const body = elt('div', '', el('div', null, `${b.tasks ? `Its ${b.tasks === 1 ? 'task goes' : b.tasks + ' tasks go'} with it, uncommitted work included. ` : ''}` +
-    'It stays restorable for 30 days. Its logins are not kept: FrIDE forgets them now.'), field(`Type “${b.label}” to delete it`, typed));
+    'It stays restorable for 30 days. Its logins and secrets are not kept: FrIDE forgets them now.'), field(`Type “${b.label}” to delete it`, typed));
   if (!await ask({ title: `Delete the bucket “${b.label}”?`, body, ok: 'Delete bucket', danger: true, icon: 'trash' })) return;
   await api.del(bucketURL(b, '?confirm=' + encodeURIComponent(typed.value.trim())));
   if (buckets.show === b.id) await showBucket('');
@@ -577,6 +579,8 @@ async function openBucketDialog(b) {
     drawReach();
   }
 
+  if (!isNew) section('Secrets', secretList(b));
+
   // what else can be set, once there is a bucket
   const more = {};
   if (!isNew) {
@@ -753,6 +757,127 @@ async function addLogin(b) {
   } catch (e) { form.cancel(); throw e; }
   toast(`Signed in at ${form.host}.`, 'ok');
   await loadBucketPage();
+}
+
+/* ------------------------------------------------------------------ secrets
+
+   They go one way: what is typed here goes to the server, which never sends a
+   value back. */
+
+const SECRET_KINDS = [
+  { id: 'env', label: 'Variable', name: 'Name', ph: 'NPM_TOKEN', say: 'An environment variable of the agents, terminals and stacks.' },
+  { id: 'file', label: 'File', name: 'Path in the workspace, or in the repository it is for', ph: '.env.local', long: true,
+    say: 'Put there as a link to a file in memory. Git does not see it.' },
+  { id: 'claude', label: 'Claude Code login', say: 'What `claude setup-token` prints in a terminal, or an API key.' },
+  { id: 'codex', label: 'Codex login', long: true,
+    say: 'An API key, or the auth.json that `codex login` writes. Make that login for the bucket alone: Codex renews it in here, which ends it everywhere else.' },
+  { id: 'ssh', label: 'SSH key', name: 'Server', ph: 'git.example.com', long: true,
+    say: 'A private key without a passphrase. Agents can use it and not read it. A git server the bucket has no login for is reached over ssh then.' },
+  { id: 'registry', label: 'Container registry', name: 'Server', ph: 'ghcr.io', user: true, say: 'For pulling and pushing images.' },
+  { id: 'git', label: 'Git token', name: 'Server', ph: 'github.com', narrow: true,
+    say: 'For one repository or one task, in place of the bucket\'s login there.' },
+];
+
+// secretList is a bucket's secrets in its settings. Like the logins, what is
+// done here is done at once.
+function secretList(b) {
+  const url = bucketURL(b, '/secrets');
+  const box = el('div', 'baselist');
+  const rows = el('div', 'baselist');
+  function draw({ secrets: list, problems }) {
+    rows.replaceChildren(...list.map(s => {
+      const row = elt('div', 'baserow', icon('shield'), el('span', null, capital(s.label)),
+        el('span', 'n', [s.guarded ? 'stays outside' : '', s.gone ? 'that task is gone' : '', 'set ' + new Date(s.changed).toLocaleDateString()].filter(Boolean).join(' · ')), el('span', 'sp'));
+      row.appendChild(button('Replace', 'mini', async () => { await setSecret(b, draw, s); }));
+      row.appendChild(button('Remove', 'mini danger-mini', async () => {
+        if (!await ask({ title: `Remove ${s.label}?`, body: 'Agents that start from now on do not get it. What runs already may still know it.', ok: 'Remove', danger: true })) return;
+        const q = new URLSearchParams({ kind: s.kind, name: s.name || '', repo: s.repo || '', task: s.task || '' });
+        draw(await api.del(url + '?' + q));
+      }));
+      return row;
+    }));
+    if (!list.length) rows.appendChild(el('p', 'hint', 'None yet. What your agents need beside the git login goes here: variables, files, their own logins, SSH keys.'));
+    for (const p of problems || []) rows.appendChild(el('div', 'warn', 'Not handed over: ' + p));
+  }
+  rows.appendChild(el('p', 'hint', 'Looking them up…'));
+  api.get(url).then(draw).catch(e => rows.replaceChildren(el('div', 'warn', e.message)));
+  box.append(rows, elt('div', '', button('Add a secret', 'ghost sm', () => setSecret(b, draw), 'plus')));
+  return box;
+}
+
+const capital = s => s.charAt(0).toUpperCase() + s.slice(1);
+
+function selectOf(options, value) {
+  const s = el('select');
+  for (const [id, label] of options) {
+    const o = el('option', null, label);
+    o.value = id;
+    s.appendChild(o);
+  }
+  s.value = value;
+  return s;
+}
+
+// setSecret asks for one and stores it. A refusal brings the form back with
+// what was typed. old is one whose value is to be replaced.
+async function setSecret(b, draw, old) {
+  const repoName = u => u.replace(/\/+$/, '').replace(/\.git$/, '').split(/[/:]/).pop();
+  const kind = selectOf(SECRET_KINDS.map(k => [k.id, k.label]), old ? old.kind : 'env');
+  const scope = selectOf([['', 'The whole bucket'],
+    ...(b.repos || []).map(u => ['repo:' + repoName(u), 'Tasks with ' + repoName(u)]),
+    ...state.tasks.filter(t => t.node === bucketAt(b.id)).map(t => ['task:' + t.slug, 'The task ' + (t.name || t.slug)])],
+  old ? (old.repo ? 'repo:' + old.repo : old.task ? 'task:' + old.task : '') : '');
+  const name = textInput(old ? old.name : '');
+  const user = textInput(old ? old.user : '', 'account');
+  const hosts = textInput(old ? (old.hosts || []).join(' ') : '', 'api.example.com');
+  const line = textInput('', '', 'password');
+  const text = el('textarea', 'masked');
+  text.rows = 5;
+  text.spellcheck = false;
+  text.autocomplete = 'off';
+  const file = el('input');
+  file.type = 'file';
+  file.addEventListener('change', async () => { if (file.files[0]) text.value = await file.files[0].text(); });
+  for (const i of [kind, scope, name]) i.disabled = !!old;
+  const form = el('div', 'secret-form');
+  const said = el('div', 'warn hidden');
+  const now = () => SECRET_KINDS.find(k => k.id === kind.value);
+  const redraw = () => {
+    const k = now();
+    name.placeholder = k.ph || '';
+    form.replaceChildren(...[
+      field('Kind', kind), el('p', 'hint', k.say),
+      k.name ? field(k.name, name) : '',
+      k.user ? field('Account', user) : '',
+      field('For', scope, k.narrow ? '' : 'The narrower one wins. It decides who is handed the secret; the tasks of a bucket are not walled off from each other.'),
+      k.long ? field('Value', text) : field('Value', line),
+      k.long ? field('Or from a file', file) : '',
+      k.id === 'env' && b.isolated ? field('Only for requests to these servers', hosts,
+        'Empty: agents can use the value and read it. With servers: the bucket only has a placeholder, and the value is put into the headers of https requests there, outside of it.') : '',
+      said].filter(Boolean));
+  };
+  kind.addEventListener('change', redraw);
+  redraw();
+  for (;;) {
+    if (!await ask({ title: old ? `Replace ${old.label}` : `A secret for ${b.label}`, body: form, ok: 'Keep it', icon: 'shield' })) break;
+    const k = now();
+    const [way, ...at] = scope.value.split(':');
+    const req = { kind: k.id, name: k.name ? name.value.trim() : '', value: k.long ? text.value : line.value };
+    if (way) req[way] = at.join(':');
+    // A key or a file is taken as it is; anything else is one word or line.
+    if (k.id !== 'file' && k.id !== 'ssh') req.value = req.value.trim();
+    if (k.user) req.user = user.value.trim();
+    if (k.id === 'env' && b.isolated) req.hosts = hosts.value.split(/[\s,]+/).filter(Boolean);
+    try {
+      draw(await api.put(bucketURL(b, '/secrets'), req));
+      toast('Kept. A variable or a login reaches the agents and terminals that start from here on.', 'ok', 7000);
+      break;
+    } catch (e) {
+      said.textContent = e.message;
+      said.classList.remove('hidden');
+    }
+  }
+  line.value = text.value = '';
 }
 
 /* ------------------------------------------------------------------ moving tasks out of "default" */

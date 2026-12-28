@@ -447,17 +447,17 @@ func TestWhatTheWallNeeds(t *testing.T) {
 // sbx adds a login it holds for all sandboxes to this one's requests as well.
 func TestLoginsForAllSandboxes(t *testing.T) {
 	b := sbxBucket("work")
-	rules, left, err := rulesFor(b, sbxSecrets{Services: []string{"anthropic"}}, nil)
+	rules, left, err := rulesFor(b, nil, sbxSecrets{Services: []string{"anthropic"}}, nil)
 	if err != nil || !slices.Contains(left, "api.anthropic.com") || slices.Contains(rules, "api.anthropic.com:443") {
 		t.Errorf("a host the bucket did not ask for: left out %v, %v", left, err)
 	}
-	if _, _, err := rulesFor(b, sbxSecrets{Services: []string{"github"}}, nil); err == nil {
+	if _, _, err := rulesFor(b, nil, sbxSecrets{Services: []string{"github"}}, nil); err == nil {
 		t.Error("the bucket would act on GitHub with the login of all sandboxes")
 	}
-	if _, _, err := rulesFor(b, sbxSecrets{Custom: []sbxCustom{{Targets: []string{"*.example.com"}}}}, nil); err == nil {
+	if _, _, err := rulesFor(b, nil, sbxSecrets{Custom: []sbxCustom{{Targets: []string{"*.example.com"}}}}, nil); err == nil {
 		t.Error("the bucket would use a custom login of all sandboxes")
 	}
-	if _, _, err := rulesFor(b, sbxSecrets{Services: []string{"new-thing"}}, nil); err == nil {
+	if _, _, err := rulesFor(b, nil, sbxSecrets{Services: []string{"new-thing"}}, nil); err == nil {
 		t.Error("a login for all sandboxes that FrIDE does not know goes unnoticed")
 	}
 }
@@ -534,7 +534,7 @@ func TestThisComputerIsNoHost(t *testing.T) {
 	if _, err := NetworkRule(own); err != nil {
 		t.Skipf("the computer's name %q is no host name", own)
 	}
-	if _, _, err := rulesFor(b, sbxSecrets{}, nil); err == nil {
+	if _, _, err := rulesFor(b, nil, sbxSecrets{}, nil); err == nil {
 		t.Errorf("%s is this computer and is let in", own)
 	}
 	if _, domain, ok := strings.Cut(strings.ToLower(own), "."); ok && !thisComputer("*."+domain) {
@@ -606,6 +606,87 @@ func TestTakingAccessAway(t *testing.T) {
 				t.Errorf("logins left: %v", f.state().Boxes[box].Secrets)
 			}
 		})
+	}
+}
+
+// A guarded secret is in the machine as a placeholder, and what it needs of the
+// network is open for as long as there is the secret.
+func TestGuardedSecrets(t *testing.T) {
+	f := fakeSbx(t)
+	m, _ := manage(t, f, map[string]string{"gh": "the-login"})
+	b := sbxBucket("work")
+	if err := m.Create(b); err != nil {
+		t.Fatal(err)
+	}
+	guarded := Secret{SecretInfo: SecretInfo{Kind: SecretEnv, Name: "KEY", Hosts: []string{"b.example.net", "a.example.net"}}, Value: "guarded-value"}
+	list := []Secret{
+		guarded,
+		{SecretInfo{Kind: SecretEnv, Name: "OPEN"}, "open-value"},
+		{SecretInfo{Kind: SecretGit, Name: "github.com", Repo: "app"}, "token-for-app"},
+		{SecretInfo{Kind: SecretSSH, Name: "ssh.example.net"}, "a-key"},
+		{SecretInfo{Kind: SecretRegistry, Name: "ghcr.io", User: "jane"}, "a-password"},
+	}
+	m.Prepare = func(_ context.Context, _ Bucket, h *Hello) error {
+		h.Tokens, h.Secrets = map[string]string{"gh": "the-login"}, list
+		return nil
+	}
+	var told Hello
+	m.Tell = func(_ context.Context, _ *Engine, h Hello) error { told = h; return nil }
+	if _, err := m.Start(context.Background(), "work"); err != nil {
+		t.Fatal(err)
+	}
+	name := sandboxName(m.Files("work"), "work")
+	h := f.hello()
+	stand := map[string]string{}
+	for _, s := range h.Secrets {
+		stand[s.Kind+s.Name] = s.Value
+	}
+	token := "secret/git/repo:app/github.com"
+	if stand["envKEY"] != placeholder(name, "secret/env//KEY") || stand["gitgithub.com"] != placeholder(name, token) ||
+		stand["envOPEN"] != "open-value" || stand["sshssh.example.net"] != "a-key" || stand["registryghcr.io"] != "a-password" || len(stand) != 5 {
+		t.Errorf("the engine is told %q", stand)
+	}
+	if list[0].Value != "guarded-value" {
+		t.Error("the front's own copy was changed")
+	}
+	if calls := strings.Join(f.calls(), "\n"); strings.Contains(calls, "guarded-value") || strings.Contains(calls, "token-for-app") || strings.Contains(calls, "open-value") {
+		t.Error("a value is on a command line")
+	}
+	box := f.state().Boxes[name]
+	if s := box.Secrets[stand["gitgithub.com"]]; len(box.Secrets) != 3 || s.Command != "/bin/token work "+token+" "+name {
+		t.Errorf("guarded: %+v", box.Secrets)
+	}
+	if s := box.Secrets[stand["envKEY"]]; strings.Join(s.Hosts, " ") != "a.example.net b.example.net" {
+		t.Errorf("the variable is for %v", s.Hosts)
+	}
+	needs := []string{"a.example.net:443", "b.example.net:443", "ssh.example.net:22", "ghcr.io:443", "pkg-containers.githubusercontent.com:443"}
+	for _, h := range needs {
+		if !slices.Contains(f.rules(name), h) {
+			t.Errorf("%s is closed", h)
+		}
+	}
+	list = nil
+	if err := m.Apply("work"); err != nil || len(told.Secrets) != 0 {
+		t.Errorf("%v, %v", told.Secrets, err)
+	}
+	for _, h := range needs {
+		if slices.Contains(f.rules(name), h) {
+			t.Errorf("%s stays open", h)
+		}
+	}
+	if n := len(f.state().Boxes[name].Secrets); n != 1 {
+		t.Errorf("%d placeholders are left, want the login's", n)
+	}
+
+	// Taken away and still open is a reason to stop the bucket.
+	list = []Secret{guarded}
+	if err := m.Apply("work"); err != nil {
+		t.Fatal(err)
+	}
+	list = nil
+	f.set(func(s *sbxState) { s.Fail = "secret rm" })
+	if err := m.Apply("work"); err == nil || m.Engine("work") != nil {
+		t.Errorf("it runs on with the secret: %v", err)
 	}
 }
 

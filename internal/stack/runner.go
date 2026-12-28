@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Icewater1337/fride/internal/config"
+	"github.com/Icewater1337/fride/internal/handed"
 	"github.com/Icewater1337/fride/internal/infra"
 	"github.com/Icewater1337/fride/internal/settings"
 	"golang.org/x/sys/unix"
@@ -297,7 +298,7 @@ func SetupAsync(cfg *config.Config, slug string, repos []string) {
 	}
 	args := append([]string{"_setup", slug}, repos...)
 	cmd := exec.Command(self, args...)
-	cmd.Env = append(os.Environ(), "FRIDE_HOME="+cfg.StateDir)
+	cmd.Env = append(handed.Add(os.Environ(), slug), "FRIDE_HOME="+cfg.StateDir)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err == nil {
 		go func() { _ = cmd.Wait() }()

@@ -165,5 +165,9 @@ holds. One that is refused, or ends within 14 days, is marked on the bucket,
 with *Sign in again* beside it. A sleeping bucket's logins are looked at when
 it starts.
 
+One repository or one task can have a token of its own, which wins there over
+the bucket's login: a [secret](BUCKETS.md#secrets) of the kind `git`. An SSH key
+is a secret too.
+
 GitHub keeps ten direct logins of one tool per account and drops the oldest for
 an eleventh. FrIDE says so from the eighth on. Access tokens do not count.

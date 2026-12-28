@@ -203,6 +203,9 @@ the stack. How the stack runs is described in config.json (see SETUP.md).
   bucket start|stop <bucket>            wake it, or put it to sleep
   bucket sign-in <bucket> [<login>]     sign in at its git server again;
                                         --add signs in at another one
+  bucket secret <bucket> [set|rm …]     what its agents need beside the git logins:
+                                        variables, files, agent logins, SSH keys;
+                                        --help lists the kinds
   bucket delete <bucket>                asks for its name; a copy stays 30 days
   bucket restore <deleted>              bring a deleted one back (bucket list names it)
                                         (all of them talk to a running fride serve)

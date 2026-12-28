@@ -9,6 +9,7 @@
 package vault
 
 import (
+	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -49,6 +50,9 @@ type file struct {
 
 type item struct {
 	Changed time.Time `json:"changed"`
+	// Note is what may be shown of the value without the key: what it is and
+	// for whom. It is bound to the value, so it cannot be changed alone.
+	Note json.RawMessage `json:"note,omitempty"`
 	// Sealed is the nonce and the encrypted value.
 	Sealed []byte `json:"sealed"`
 }
@@ -91,7 +95,18 @@ func (v *Vault) lock() (unlock func(), err error) {
 }
 
 // Set keeps value under name.
-func (v *Vault) Set(bucket, name string, value []byte) error {
+func (v *Vault) Set(bucket, name string, value []byte) error { return v.Put(bucket, name, value, nil) }
+
+// Put keeps value under name, with a note that is readable without the key.
+func (v *Vault) Put(bucket, name string, value []byte, note any) error {
+	var plain json.RawMessage
+	if note != nil {
+		b, err := json.Marshal(note)
+		if err != nil {
+			return err
+		}
+		plain = b
+	}
 	unlock, err := v.lock()
 	if err != nil {
 		return err
@@ -114,7 +129,8 @@ func (v *Vault) Set(bucket, name string, value []byte) error {
 	if _, err := rand.Read(nonce); err != nil {
 		return err
 	}
-	f.Items[name] = item{Changed: time.Now().UTC().Truncate(time.Second), Sealed: box.Seal(nonce, nonce, value, bound(bucket, name))}
+	f.Items[name] = item{Changed: time.Now().UTC().Truncate(time.Second), Note: plain,
+		Sealed: box.Seal(nonce, nonce, value, bound(bucket, name, plain))}
 	return atomicfile.WriteJSON(v.path(bucket), f, 0o600)
 }
 
@@ -138,7 +154,7 @@ func (v *Vault) Get(bucket, name string) ([]byte, error) {
 	if len(it.Sealed) < n {
 		return nil, fmt.Errorf("the secret %s of %s is damaged; enter it again", name, bucket)
 	}
-	value, err := box.Open(nil, it.Sealed[:n], it.Sealed[n:], bound(bucket, name))
+	value, err := box.Open(nil, it.Sealed[:n], it.Sealed[n:], bound(bucket, name, it.Note))
 	if err != nil {
 		return nil, fmt.Errorf("the secret %s of %s cannot be decrypted; enter it again", name, bucket)
 	}
@@ -179,7 +195,36 @@ func (v *Vault) List(bucket string) (map[string]time.Time, error) {
 	return out, nil
 }
 
-func bound(bucket, name string) []byte { return []byte("fride\x00" + bucket + "\x00" + name) }
+// Notes are the notes of a bucket's values, by name. Like List it needs no key.
+func (v *Vault) Notes(bucket string) (map[string]json.RawMessage, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	f, err := v.load(bucket)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]json.RawMessage{}
+	for n, it := range f.Items {
+		if len(it.Note) > 0 {
+			out[n] = it.Note
+		}
+	}
+	return out, nil
+}
+
+// bound is what a value is sealed to. The note counts by its content: the file
+// is indented, and with it the note.
+func bound(bucket, name string, note json.RawMessage) []byte {
+	out := []byte("fride\x00" + bucket + "\x00" + name)
+	if len(note) > 0 {
+		var b bytes.Buffer
+		if json.Compact(&b, note) != nil {
+			return nil
+		}
+		out = append(append(out, 0), b.Bytes()...)
+	}
+	return out
+}
 
 // mark is the file that says which key the vaults were written with. Without
 // it a key that went missing would be made anew, silently, and nothing kept
@@ -238,6 +283,9 @@ func (v *Vault) box(create bool) (cipher.AEAD, error) {
 	}
 	return cipher.NewGCM(block)
 }
+
+// Secret is the name a secret is kept under, by its key.
+func Secret(key string) string { return "secret/" + key }
 
 // GitToken is the name a git login's token is kept under.
 func GitToken(login string) string { return "git/" + login }
