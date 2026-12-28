@@ -54,6 +54,11 @@ type Place interface {
 	// Check says what is missing on this computer for a bucket to run in
 	// this place, nil when nothing is.
 	Check(ctx context.Context) error
+	// Ready brings what guards the bucket outside its engine up to its
+	// settings: network rules, logins. It returns the hello as the engine may
+	// see it. Start does this itself; it is called on its own when settings
+	// change while the engine runs.
+	Ready(ctx context.Context, o Launch) (Hello, error)
 	// Start runs a bucket's engine and returns once the engine has answered.
 	// What the engine prints goes to log.
 	Start(ctx context.Context, o Launch) (*Process, error)
@@ -66,9 +71,12 @@ type Place interface {
 type Launch struct {
 	Bucket Bucket
 	Files  Files
-	State  *State // a place may write to it, which is kept
-	Hello  Hello
-	Log    io.Writer
+	State  *State // a place may write to it
+	// Keep writes State down now. What the place makes next can then be found
+	// again however this start goes on. Nil in a test.
+	Keep  func() error
+	Hello Hello
+	Log   io.Writer
 }
 
 // Process is a running engine.
@@ -82,6 +90,9 @@ type Process struct {
 	stdin io.Closer
 	kill  func()
 	once  sync.Once
+	// halt stops the place itself and everything in it, nil where the engine
+	// is all there is.
+	halt func(ctx context.Context) error
 }
 
 // Attach is a Process for an engine that is reached at dial and was not started
@@ -149,15 +160,17 @@ func launch(ctx context.Context, cmd *exec.Cmd, hello Hello, log io.Writer) (*Pr
 		var g Greeting
 		// A place's own tools may print before the engine does.
 		for {
-			l, err := r.ReadString('\n')
-			if json.Unmarshal([]byte(l), &g) == nil && (g.Proto != 0 || g.Error != "") {
+			// Never more than the buffer: what prints here is not trusted to
+			// ever end a line.
+			l, err := r.ReadSlice('\n')
+			if json.Unmarshal(l, &g) == nil && (g.Proto != 0 || g.Error != "") {
 				break
 			}
-			if err != nil {
+			if err != nil && !errors.Is(err, bufio.ErrBufferFull) {
 				greeted <- errors.New("the engine ended before it answered")
 				return
 			}
-			_, _ = tail.Write([]byte(l))
+			_, _ = tail.Write(l)
 		}
 		switch {
 		case g.Error != "":
@@ -209,6 +222,13 @@ func (l *lastLines) Write(p []byte) (int, error) {
 		_, _ = l.w.Write(p)
 	}
 	return len(p), nil
+}
+
+// lines is that end as it was written.
+func (l *lastLines) lines() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return string(l.end)
 }
 
 func (l *lastLines) String() string {

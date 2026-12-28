@@ -226,7 +226,7 @@ func decodeResponse(who string, resp *http.Response, out any) error {
 func (s *Server) handleFleet(w http.ResponseWriter, r *http.Request) {
 	if s.fleet == nil {
 		out := map[string]any{"enabled": false}
-		if m := s.mirrored(); len(m) > 0 { // a bucket's
+		if m := s.mirrored(r); len(m) > 0 { // a bucket's
 			out["mirrors"] = m
 		}
 		writeJSON(w, 200, out)
@@ -237,7 +237,7 @@ func (s *Server) handleFleet(w http.ResponseWriter, r *http.Request) {
 		"self":    s.fleet.name,
 		"state":   s.fleet.net.State(),
 		"peers":   s.fleet.peersList(),
-		"mirrors": s.mirrored(),
+		"mirrors": s.mirrored(r),
 	})
 }
 
@@ -261,7 +261,9 @@ func (s *Server) handleFleetTasks(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, m)
 	}
-	out = append(out, s.bucketBoard()...)
+	if !fromPanel(r) {
+		out = append(out, s.bucketBoard()...)
+	}
 	if s.fleet != nil {
 		var mu sync.Mutex
 		var wg sync.WaitGroup
@@ -341,20 +343,21 @@ func (s *Server) mirrors(to remote) *fleet.Mirrors {
 	return s.fleet.mirrors
 }
 
-func (s *Server) allMirrors() []*fleet.Mirrors {
+// allMirrors is the mirrors a request may see and close.
+func (s *Server) allMirrors(r *http.Request) []*fleet.Mirrors {
 	var out []*fleet.Mirrors
 	if s.fleet != nil && s.fleet.mirrors != nil {
 		out = append(out, s.fleet.mirrors)
 	}
-	if s.buckets != nil {
+	if s.buckets != nil && !fromPanel(r) {
 		out = append(out, s.buckets.mirrors)
 	}
 	return out
 }
 
-func (s *Server) mirrored() []fleet.Mirror {
+func (s *Server) mirrored(r *http.Request) []fleet.Mirror {
 	out := []fleet.Mirror{}
-	for _, ms := range s.allMirrors() {
+	for _, ms := range s.allMirrors(r) {
 		out = append(out, ms.List()...)
 	}
 	return out
@@ -372,7 +375,7 @@ func (s *Server) handleMirror(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodGet:
-		writeJSON(w, 200, s.mirrored())
+		writeJSON(w, 200, s.mirrored(r))
 	case http.MethodPost:
 		var req struct {
 			Node string `json:"node"`
@@ -384,6 +387,10 @@ func (s *Server) handleMirror(w http.ResponseWriter, r *http.Request) {
 		}
 		if s.isSelf(req.Node) {
 			writeErr(w, 400, fmt.Errorf("the stack of %s runs here already", req.Task))
+			return
+		}
+		if err := panelReach(r, req.Node); err != nil {
+			writeErr(w, http.StatusForbidden, err)
 			return
 		}
 		to, err := s.remote(req.Node)
@@ -412,7 +419,7 @@ func (s *Server) handleMirror(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"opened": opened, "problems": problems, "entryUrl": st.EntryURL})
 	case http.MethodDelete:
 		n := 0
-		for _, ms := range s.allMirrors() {
+		for _, ms := range s.allMirrors(r) {
 			n += ms.Close(r.URL.Query().Get("node"), r.URL.Query().Get("task"))
 		}
 		writeJSON(w, 200, map[string]int{"closed": n})
@@ -477,7 +484,15 @@ func (s *Server) slotTaken(k int) bool {
 }
 
 func (s *Server) handleFleetSlots(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, s.slotsElsewhere())
+	m := s.slotsElsewhere()
+	if fromPanel(r) {
+		for k, who := range m {
+			if strings.HasPrefix(who, "@") {
+				m[k] = "another bucket"
+			}
+		}
+	}
+	writeJSON(w, 200, m)
 }
 
 // progress calls on with every write that got through.

@@ -16,7 +16,10 @@ package bucket
 import (
 	"errors"
 	"fmt"
+	"net"
+	"net/netip"
 	"net/url"
+	"os"
 	"path"
 	"regexp"
 	"slices"
@@ -348,6 +351,9 @@ func NetworkRule(host string) (string, error) {
 		return "", fmt.Errorf("network: %q is not a host such as registry.example.com, *.example.com or git.example.com:8443", host)
 	}
 	name, port, ok := strings.Cut(h, ":")
+	if ownAddress(name) {
+		return "", fmt.Errorf("network: %q is this computer; a bucket never reaches it", host)
+	}
 	if !ok {
 		return h + ":443", nil
 	}
@@ -355,4 +361,48 @@ func NetworkRule(host string) (string, error) {
 		return "", fmt.Errorf("network: %q has no port 1 to 65535", host)
 	}
 	return name + ":" + port, nil
+}
+
+var numberRe = regexp.MustCompile(`^(0x[0-9a-f]*|[0-9]+)$`)
+
+// ownAddress reports whether a host names the computer FrIDE runs on: from a
+// sandbox that is where the front, the other buckets and everything else you
+// run listen.
+func ownAddress(name string) bool {
+	bare := strings.TrimPrefix(name, "*.")
+	for _, own := range []string{"localhost", "docker.internal"} {
+		if bare == own || strings.HasSuffix(bare, "."+own) {
+			return true
+		}
+	}
+	if bare == "local" || bare == "internal" { // "*.internal" holds host.docker.internal
+		return true
+	}
+	// 127.1, 2130706433 and 127.0x1 are 127.0.0.1 too. A name whose last part
+	// is a number is read as an address, so it has to be a whole one.
+	if numberRe.MatchString(bare[strings.LastIndexByte(bare, '.')+1:]) {
+		ip, err := netip.ParseAddr(bare)
+		return err != nil || ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsMulticast()
+	}
+	return false
+}
+
+// thisComputer reports whether a host is a name or an address this computer
+// has just now, which is not known when settings are written.
+func thisComputer(host string) bool {
+	name, _, _ := strings.Cut(strings.ToLower(host), ":")
+	if own, err := os.Hostname(); err == nil {
+		own = strings.ToLower(strings.TrimSuffix(own, "."))
+		short, _, _ := strings.Cut(own, ".")
+		for _, n := range []string{own, short, short + ".local"} {
+			if covers(name, n) {
+				return true
+			}
+		}
+	}
+	addrs, _ := net.InterfaceAddrs()
+	return slices.ContainsFunc(addrs, func(a net.Addr) bool {
+		n, ok := a.(*net.IPNet)
+		return ok && n.IP.String() == name
+	})
 }

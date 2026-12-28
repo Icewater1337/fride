@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/Icewater1337/fride/internal/config"
 	"github.com/Icewater1337/fride/internal/settings"
 	"github.com/Icewater1337/fride/internal/store"
+	"github.com/Icewater1337/fride/internal/term"
 )
 
 // An engine's answer arrives under the front's own origin, so nothing in it
@@ -131,6 +133,9 @@ type webEngines map[string]http.HandlerFunc
 
 func (webEngines) Check(context.Context) error                 { return nil }
 func (webEngines) Remove(context.Context, bucket.Launch) error { return nil }
+func (webEngines) Ready(_ context.Context, o bucket.Launch) (bucket.Hello, error) {
+	return o.Hello, nil
+}
 func (e webEngines) Start(_ context.Context, o bucket.Launch) (*bucket.Process, error) {
 	srv := httptest.NewServer(e[o.Bucket.ID])
 	return bucket.Attach(strings.TrimPrefix(srv.URL, "http://"), srv.CloseClientConnections), nil
@@ -290,5 +295,82 @@ func TestTheBoardOfASleepingBucket(t *testing.T) {
 	}
 	if c["name"] != "c" || c["status"] != "open" {
 		t.Errorf("c: %v", c)
+	}
+}
+
+// A panel is code an orchestrator wrote. One of "default" gets nothing of the
+// buckets beside it, and one of a bucket gets to its bucket and nowhere else.
+func TestPanelsStayInTheirBucket(t *testing.T) {
+	var asked []string
+	var mu sync.Mutex
+	s := front(t, webEngines{"work": func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/engine/sync" {
+			fmt.Fprint(w, `{"slots":[{"k":2,"name":"quiet-plan"}]}`)
+			return
+		}
+		mu.Lock()
+		asked = append(asked, r.Method+" "+r.URL.Path+" "+r.Header.Get(panelHeader))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `[{"slug":"quiet-plan","name":"Quiet plan"}]`)
+	}, "private": claiming(3)}, "work", "private")
+	start(t, s, "work")
+	start(t, s, "private")
+	if err := os.MkdirAll(filepath.Join(s.cfg.StateDir, "ws", "own"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.st.Add(&store.Task{Slug: "own", Name: "Own", Status: store.StatusOpen}); err != nil {
+		t.Fatal(err)
+	}
+	s.terms, s.prs = term.NewManager(), newPRState()
+	h := s.guard(s.Routes())
+	call := func(panel, method, path, body string) (int, string) {
+		t.Helper()
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Host = "127.0.0.1"
+		if panel != "" {
+			r.Header.Set(panelHeader, panel)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code, w.Body.String()
+	}
+	if code, body := call("", "GET", "/api/fleet/tasks", ""); code != 200 || !strings.Contains(body, "quiet-plan") {
+		t.Fatalf("your own board: %d %s", code, body)
+	}
+	for _, c := range []struct{ panel, method, path, body string }{
+		{"board", "GET", "/api/buckets", ""},
+		{"board", "POST", "/api/buckets/work/start", ""},
+		{"board", "GET", "/api/node/@work/tasks", ""},
+		{"board", "GET", "/api/node/%40work/tasks", ""},
+		{"board", "POST", "/api/fleet/mirror", `{"node":"@work","task":"quiet-plan"}`},
+		{"board", "POST", "/api/tasks/own/move", `{"to":"@work"}`},
+		{"@work/board", "GET", "/api/tasks", ""},
+		{"@work/board", "GET", "/api/buckets", ""},
+		{"@work/board", "POST", "/api/run", `{"cmd":"true"}`},
+		{"@work/board", "GET", "/api/node/@private/tasks", ""},
+		{"@work/board", "GET", "/api/node/@work2/tasks", ""},
+		{"@work/", "GET", "/api/tasks", ""},
+		{"@", "GET", "/api/tasks", ""},
+	} {
+		if code, body := call(c.panel, c.method, c.path, c.body); code != http.StatusForbidden {
+			t.Errorf("panel %s: %s %s: %d %s", c.panel, c.method, c.path, code, body)
+		}
+	}
+	for _, path := range []string{"/api/fleet/tasks", "/api/fleet/slots", "/api/fleet", "/api/fleet/mirror", "/api/instances"} {
+		if code, body := call("board", "GET", path, ""); code != 200 || strings.Contains(body, "quiet") || strings.Contains(body, "@") {
+			t.Errorf("%s says to a panel of default: %d %s", path, code, body)
+		}
+	}
+	mu.Lock()
+	asked = nil
+	mu.Unlock()
+	if code, body := call("@work/board", "GET", "/api/node/@work/tasks", ""); code != 200 || !strings.Contains(body, "quiet-plan") {
+		t.Errorf("a panel of work in work: %d %s", code, body)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(asked) != 1 || asked[0] != "GET /api/tasks board" {
+		t.Errorf("the engine was asked %q", asked)
 	}
 }

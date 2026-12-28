@@ -46,7 +46,9 @@ internal/move            continue a task on another computer: snapshot, bundles,
 internal/trash           deleted tasks, restorable for 30 days: save, restore, expiry
 internal/wip             uncommitted work as a commit without touching the worktree, and back
 internal/bucket          buckets: their settings and state on disk, the engine process per
-                         bucket, the places one can run in
+                         bucket, the places one can run in: here.go, sbx*.go
+internal/vault           buckets' secrets, encrypted on this computer, the key in the keychain
+internal/release         FrIDE's own binaries from a GitHub release, checked
 internal/companion       companion mode: pairing code and token, the signed webhook
 internal/scan            `fride scan`: evidence about repositories for setup
 internal/doctor          `fride doctor`: machine prerequisites

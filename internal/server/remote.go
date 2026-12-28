@@ -183,6 +183,9 @@ func (r remote) proxy(w http.ResponseWriter, req *http.Request, to string) {
 			pr.Out.Header.Del("Origin")
 			pr.Out.Header.Del("Cookie")
 			pr.Out.Header.Del("Referer")
+			if at, id := panelOf(pr.In); at != "" {
+				pr.Out.Header.Set(panelHeader, id) // in its own bucket it is just that
+			}
 			r.mark(pr.Out.Header)
 			// Said for the Origin removed above: the other side counts a
 			// review approval only from a person's browser (review.go).

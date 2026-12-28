@@ -99,6 +99,10 @@ func (s *Server) guard(next http.Handler) http.Handler {
 			return
 		}
 		s.auditPanel(r)
+		if err := panelMay(r); err != nil {
+			writeErr(w, http.StatusForbidden, err)
+			return
+		}
 		next.ServeHTTP(w, r)
 	})
 }
@@ -956,6 +960,10 @@ func (s *Server) handleTask(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeErr(w, 400, err)
+			return
+		}
+		if err := panelReach(r, req.To); err != nil {
+			writeErr(w, http.StatusForbidden, err)
 			return
 		}
 		res, err := s.moveTask(t, req.To, req.StartAgent, req.StartStack)

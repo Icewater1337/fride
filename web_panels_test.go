@@ -35,7 +35,7 @@ const sandbox = {
   fetch: async (path, init) => { fetched.push([init.method, path, init.headers['X-Fride-Panel']]); return { ok: true, text: async () => '{"n":1}' }; },
 };
 vm.createContext(sandbox);
-vm.runInContext(src + '\n;globalThis.mountPanel = mountPanel; globalThis.unmountFrames = unmountFrames; globalThis.sendPanelTheme = sendPanelTheme; globalThis.panelsUI = panelsUI;', sandbox);
+vm.runInContext(src + '\n;globalThis.mountPanel = mountPanel; globalThis.unmountFrames = unmountFrames; globalThis.sendPanelTheme = sendPanelTheme; globalThis.panelsUI = panelsUI; globalThis.pollTopics = pollTopics;', sandbox);
 (async () => {
   const row = mkEl('div');                            // not in the document yet
   const frame = sandbox.mountPanel(row, 'inline-7', '<p>hi</p>', 'inline-frame');
@@ -53,6 +53,18 @@ vm.runInContext(src + '\n;globalThis.mountPanel = mountPanel; globalThis.unmount
   await onMessage({ source: win, data: { fride: 1, id: 4, op: 'subscribe', topic: 'tasks', sub: 's' } });
   assert.strictEqual(sandbox.panelsUI.subs.size, 1);
   await onMessage({ source: { postMessage() { throw new Error('stranger answered'); } }, data: { fride: 1, id: 5, op: 'api', path: '/api/x' } });
+  // A panel of a bucket says the same, and its calls go to its bucket.
+  const there = { postMessage: m => got.push(m) };
+  sandbox.mountPanel(row, 'board', '<p>hi</p>', 'panel-frame', '@work').contentWindow = there;
+  fetched.length = 0;
+  await onMessage({ source: there, data: { fride: 1, id: 6, op: 'api', method: 'GET', path: '/api/tasks' } });
+  await onMessage({ source: there, data: { fride: 1, id: 7, op: 'subscribe', topic: 'tasks', sub: 's' } });
+  await sandbox.pollTopics(true);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(fetched)), [
+    ['GET', '/api/node/%40work/tasks', '@work/board'], ['GET', '/api/node/%40work/tasks', '@work/board'],
+    ['GET', '/api/tasks', 'inline-7'], ['GET', '/api/node/%40work/tasks', '@work/board']]);
+  await onMessage({ source: there, data: { fride: 1, id: 8, op: 'api', method: 'GET', path: '/api/../../private/tasks' } });
+  assert.strictEqual(got.at(-1).ok, false, 'a path upwards is refused');
   sandbox.unmountFrames(row);
   assert.strictEqual(sandbox.panelsUI.frames.length, 0, 'unmount drops the frame');
   assert.strictEqual(sandbox.panelsUI.subs.size, 0, 'and its subscriptions');

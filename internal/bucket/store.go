@@ -51,7 +51,11 @@ type State struct {
 	// again with the front.
 	Awake bool `json:"awake,omitempty"`
 	// Sandbox is the name of its virtual machine, made once and kept.
-	Sandbox string    `json:"sandbox,omitempty"`
+	Sandbox string `json:"sandbox,omitempty"`
+	// Made is set once that machine was ready for the first time. From then on
+	// it holds the bucket's work, so when it is not there it is lost, and not
+	// quietly made anew.
+	Made    bool      `json:"made,omitempty"`
 	Started time.Time `json:"started,omitzero"`
 }
 
@@ -89,12 +93,22 @@ func save(stateDir string, b Bucket) error {
 	return atomicfile.WriteJSON(f.Settings(), b, 0o600)
 }
 
-func loadState(stateDir, id string) State {
+// loadState reads what the front remembers. A file that cannot be read is an
+// error and not an empty state: that would say the bucket never had a machine.
+func loadState(stateDir, id string) (State, error) {
 	var s State
-	if b, err := os.ReadFile(FilesOf(stateDir, id).state()); err == nil {
-		_ = json.Unmarshal(b, &s)
+	f := FilesOf(stateDir, id).state()
+	b, err := os.ReadFile(f)
+	if errors.Is(err, os.ErrNotExist) {
+		return s, nil
 	}
-	return s
+	if err == nil {
+		err = json.Unmarshal(b, &s)
+	}
+	if err != nil {
+		return State{}, fmt.Errorf("%s: %w", f, err)
+	}
+	return s, nil
 }
 
 func saveState(stateDir, id string, s State) error {

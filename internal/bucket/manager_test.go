@@ -24,8 +24,9 @@ type fakePlace struct {
 	launch          Launch
 }
 
-func (p *fakePlace) Check(context.Context) error          { return nil }
-func (p *fakePlace) Remove(context.Context, Launch) error { p.removes.Add(1); return nil }
+func (p *fakePlace) Check(context.Context) error                      { return nil }
+func (p *fakePlace) Remove(context.Context, Launch) error             { p.removes.Add(1); return nil }
+func (p *fakePlace) Ready(_ context.Context, o Launch) (Hello, error) { return o.Hello, nil }
 func (p *fakePlace) Start(_ context.Context, o Launch) (*Process, error) {
 	p.starts.Add(1)
 	time.Sleep(20 * time.Millisecond)
@@ -258,6 +259,7 @@ func TestStoppingAnEngineThatHangs(t *testing.T) {
 // A child of the engine that keeps its output open does not keep the engine
 // from being over.
 func TestAnEndedEngineIsOver(t *testing.T) {
+	t.Parallel() // it waits for a few seconds
 	cmd := exec.Command("/bin/sh", "-c", `read l; echo '{"proto":1,"addr":"127.0.0.1:1"}'; sleep 60 & read l; exit 0`)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	p, err := launch(context.Background(), cmd, Hello{}, io.Discard)
