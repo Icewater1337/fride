@@ -97,26 +97,30 @@ func days(d time.Duration) string {
 func serverOf(id bucket.Identity) signin.Server { return signin.Server{Kind: id.Kind, Host: id.Host} }
 
 // prepare tells an engine that starts the tokens of its bucket's logins, each
-// good for a while.
+// good for a while, and its secrets. With an error h is not to be used, but it
+// says of each whether the bucket is to have it: one that cannot be read now
+// is not one that was taken away.
 func (s *Server) prepare(ctx context.Context, b bucket.Bucket, h *bucket.Hello) error {
 	h.Tokens = map[string]string{}
+	var errs []error
 	for _, id := range b.Git.Identities {
 		if _, err := s.companionLogin(b.ID, id); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 		l, _, err := s.buckets.keep.Fresh(ctx, b.ID, id.ID, serverOf(id))
 		switch {
 		case err == nil:
 			h.Tokens[id.ID] = l.Token
 		case !errors.Is(err, vault.ErrNone):
-			return err
+			errs = append(errs, err)
+			h.Tokens[id.ID] = "unreadable"
 		case id.SignIn != "":
 			h.Tokens[id.ID] = "" // its login is kept here, and there is none
 		}
 	}
-	var err error
-	h.Secrets, err = s.secretsOf(b)
-	return err
+	secrets, err := s.secretsOf(b)
+	h.Secrets = secrets
+	return errors.Join(append(errs, err)...)
 }
 
 // checkLogins is how often a server is asked whether it still takes a login.

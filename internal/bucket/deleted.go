@@ -52,6 +52,7 @@ func (f Files) deleted() string { return filepath.Join(f.Root, "deleted.json") }
 // Delete puts a bucket to sleep and into the trash, without its logins.
 func (m *Manager) Delete(id string, tasks int) (Deleted, error) {
 	var d Deleted
+	m.forget(id)
 	err := m.remove(id, false, func(f Files) error {
 		b, err := m.Get(id)
 		if err != nil && b.ID == "" {
@@ -67,8 +68,11 @@ func (m *Manager) Delete(id string, tasks int) (Deleted, error) {
 			return err
 		}
 		// The logins first: what is in the trash is no use to anybody who
-		// finds it. secrets/ holds the tokens of an engine that ran here.
-		for _, p := range []string{filepath.Join(f.Root, "vault.json"), filepath.Join(f.Home(), "secrets")} {
+		// finds it. All but the first are of an engine that ran here.
+		gone := []string{filepath.Join(f.Root, "vault.json"), filepath.Join(f.Home(), "secrets"), filepath.Join(f.Home(), "handed"),
+			filepath.Join(f.Home(), "codex", "auth.json")}
+		scoped, _ := filepath.Glob(filepath.Join(f.Home(), "codex-homes", "*", "auth.json"))
+		for _, p := range append(gone, scoped...) {
 			if err := os.RemoveAll(p); err != nil {
 				return err
 			}
@@ -82,6 +86,29 @@ func (m *Manager) Delete(id string, tasks int) (Deleted, error) {
 		log.Printf("bucket %s: deleted; it can be taken back until %s", id, d.Expires.Format(time.DateOnly))
 	}
 	return d, err
+}
+
+// forget has a bucket that runs take back its logins and secrets. In a machine
+// of its own that is the only way to those on its disk. What does not come of
+// it is gone when the bucket is taken back, which starts without any, or with
+// the machine.
+func (m *Manager) forget(id string) {
+	e, b := m.Engine(id), Bucket{}
+	if e != nil {
+		b, _ = m.Get(id)
+	}
+	if b.ID == "" || m.Tell == nil {
+		return
+	}
+	h := Hello{Bucket: b, Tokens: map[string]string{}}
+	for _, i := range b.Git.Identities {
+		h.Tokens[i.ID] = ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if err := m.Tell(ctx, e, h); err != nil {
+		log.Printf("bucket %s: its secrets were not taken back before it stops: %v", id, err)
+	}
 }
 
 // DeletedBuckets lists the trash, the latest first.

@@ -206,19 +206,42 @@ func (s Secret) Validate(b Bucket) error {
 		if s.Rank() == 0 {
 			return errors.New("a git token for the whole bucket is one of its logins: sign in there. A secret is one for a repository or a task")
 		}
-		if s.Repo != "" && !slices.ContainsFunc(b.Repos, func(u string) bool {
-			n, err := RepoName(u)
-			c, cerr := CloneURL(u)
-			pu, perr := url.Parse(c)
-			return err == nil && cerr == nil && perr == nil && n == s.Repo && settings.HostKey(pu.Host) == settings.HostKey(s.Name)
-		}) {
-			return fmt.Errorf("%s is not at %s", s.Repo, s.Name)
+		for _, u := range b.Repos {
+			if n, err := RepoName(u); err != nil || n != s.Repo {
+				continue
+			}
+			if c, err := CloneURL(u); err != nil {
+				return err
+			} else if err := TokenGoesTo(c, s.Name); err != nil {
+				return err
+			}
 		}
 		if strings.ContainsFunc(s.Value, func(r rune) bool { return r <= ' ' || r > '~' }) {
 			return errors.New("a git token is one word")
 		}
 	default:
 		return fmt.Errorf("kind %q: one of env, file, claude, codex, ssh, registry, git", s.Kind)
+	}
+	return nil
+}
+
+// BySSH reports whether a git server is spoken to over ssh: one of the secrets
+// is a key for it, and the bucket has no login there.
+func (b Bucket) BySSH(secrets []Secret, host string) bool {
+	name := func(h string) string { n, _, _ := strings.Cut(settings.HostKey(h), ":"); return n }
+	return slices.ContainsFunc(secrets, func(s Secret) bool { return s.Kind == SecretSSH && name(s.Name) == name(host) }) &&
+		!slices.ContainsFunc(b.Git.Identities, func(id Identity) bool { return name(id.Host) == name(host) })
+}
+
+// TokenGoesTo refuses to show a token of the server host to a repository's
+// address: one at another server, or one that anybody on the way can listen to.
+func TokenGoesTo(address, host string) error {
+	u, err := url.Parse(address)
+	switch {
+	case err != nil || settings.HostKey(u.Host) != settings.HostKey(host):
+		return fmt.Errorf("the repository is not at %s", host)
+	case u.Scheme != "https" && !settings.Loopback(host):
+		return errors.New("the repository's address is not encrypted, so the token is not sent there. Use its https:// address")
 	}
 	return nil
 }

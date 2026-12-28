@@ -119,7 +119,7 @@ func RunEngine(in io.Reader, out io.Writer, version string) error {
 	}
 	defer e.hand.Close()
 	handed.Use(e.hand)
-	e.give(hello)
+	_ = e.give(hello) // logged; what is still there was there before
 	stack.FleetBusy = s.slotTaken
 
 	own, err := s.bind(0)
@@ -295,21 +295,24 @@ func (e *engineState) settle(stateDir string, hello bucket.Hello) error {
 }
 
 // give hands the bucket's secrets on. What cannot be is a problem to show and
-// no reason for the bucket not to run.
-func (e *engineState) give(hello bucket.Hello) {
-	if err := e.hand.Set(hello.Bucket, hello.Secrets); err != nil {
+// no reason for the bucket not to run. The error is one that could not be taken
+// back.
+func (e *engineState) give(hello bucket.Hello) error {
+	err := e.hand.Set(hello.Bucket, hello.Secrets)
+	if err != nil {
 		log.Printf("secrets: %v", err)
 	}
 	for _, p := range e.hand.Problems() {
 		log.Printf("secrets: %s", p)
 	}
+	return err
 }
 
 // handTasks are this engine's tasks, for the scopes of the secrets.
-func (s *Server) handTasks() []handed.Task {
+func (s *Server) handTasks() ([]handed.Task, error) {
 	tasks, err := s.st.List()
 	if err != nil {
-		log.Printf("secrets: the tasks: %v", err)
+		return nil, err
 	}
 	out := make([]handed.Task, 0, len(tasks))
 	for _, t := range tasks {
@@ -319,7 +322,7 @@ func (s *Server) handTasks() []handed.Task {
 		}
 		out = append(out, h)
 	}
-	return out
+	return out, nil
 }
 
 // gitConfig is the bucket's global git configuration. The addresses with
@@ -327,13 +330,15 @@ func (s *Server) handTasks() []handed.Task {
 // tokens and your SSH keys stay outside. Not where it has a key of its own.
 func gitConfig(hello bucket.Hello) string {
 	b := hello.Bucket
+	// A key for some tasks alone changes the addresses for those (handed).
+	all := slices.DeleteFunc(slices.Clone(hello.Secrets), func(s bucket.Secret) bool { return s.Rank() > 0 })
 	var out strings.Builder
 	out.WriteString("# Written by FrIDE from the bucket's settings at every start.\n")
 	fmt.Fprintf(&out, "[user]\n\tname = %s\n\temail = %s\n\tuseConfigOnly = true\n", gitQuote(b.Commit.Name), gitQuote(b.Commit.Email))
 	hosts := map[string]bool{}
 	add := func(h string) {
 		h = settings.HostKey(h)
-		if h == "" || hosts[h] || bySSH(b, hello.Secrets, h) {
+		if h == "" || hosts[h] || b.BySSH(all, h) {
 			return
 		}
 		hosts[h] = true
@@ -354,14 +359,6 @@ func gitConfig(hello bucket.Hello) string {
 		}
 	}
 	return out.String()
-}
-
-// bySSH reports whether a git server is spoken to over ssh: the bucket has a
-// key for it and no login.
-func bySSH(b bucket.Bucket, secrets []bucket.Secret, host string) bool {
-	name := func(h string) string { n, _, _ := strings.Cut(settings.HostKey(h), ":"); return n }
-	return slices.ContainsFunc(secrets, func(s bucket.Secret) bool { return s.Kind == bucket.SecretSSH && name(s.Name) == name(host) }) &&
-		!slices.ContainsFunc(b.Git.Identities, func(id bucket.Identity) bool { return name(id.Host) == name(host) })
 }
 
 // gitQuote writes a value for git's config file.
@@ -473,11 +470,10 @@ func (s *Server) handleEngineBucket(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &hello) {
 		return
 	}
-	if err := s.engine.settle(s.cfg.StateDir, hello); err != nil {
+	if err := errors.Join(s.engine.settle(s.cfg.StateDir, hello), s.engine.give(hello)); err != nil {
 		writeErr(w, 500, err)
 		return
 	}
-	s.engine.give(hello)
 	go s.cloneRepos()
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
@@ -581,7 +577,9 @@ func (s *Server) clone(address, dest string) error {
 	defer os.RemoveAll(tmp)
 	e := s.engine
 	e.mu.Lock()
-	if h, ssh := gitid.RemoteHost(address); ssh && bySSH(e.bucket, e.secrets, h) {
+	name := filepath.Base(dest)
+	mine := slices.DeleteFunc(slices.Clone(e.secrets), func(s bucket.Secret) bool { return s.Rank() > 0 && s.Repo != name })
+	if h, ssh := gitid.RemoteHost(address); ssh && e.bucket.BySSH(mine, h) {
 		from = strings.TrimSpace(address)
 	}
 	e.mu.Unlock()
@@ -592,7 +590,7 @@ func (s *Server) clone(address, dest string) error {
 	if err != nil {
 		return err
 	}
-	cmd.Env = handed.AddGit(append(cmd.Env, env...), filepath.Base(dest))
+	cmd.Env = handed.AddGit(append(cmd.Env, env...), name)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("git clone: %s", lastLine(string(out), err))
 	}

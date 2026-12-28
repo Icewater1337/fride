@@ -97,10 +97,10 @@ func dropCodex(dir string) error {
 	if _, err := os.Lstat(mark); errors.Is(err, fs.ErrNotExist) {
 		return nil // a login made in the bucket itself stays
 	}
-	if err := os.Remove(filepath.Join(dir, "auth.json")); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := removeAll(filepath.Join(dir, "auth.json")); err != nil {
 		return err
 	}
-	return os.Remove(mark)
+	return removeAll(mark)
 }
 
 // codexLogin sets the whole bucket's login and removes those of narrower
@@ -120,21 +120,27 @@ func (h *Hand) codexLogin() error {
 		}
 	}
 	h.mu.Unlock()
+	var errs []error
+	drop := func(dir string) {
+		if err := dropCodex(dir); err != nil {
+			errs = append(errs, fmt.Errorf("the login of Codex: %w", err))
+		}
+	}
 	dirs, err := os.ReadDir(filepath.Join(h.state, "codex-homes"))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+		errs = append(errs, err)
 	}
 	for _, d := range dirs {
 		if !scoped[d.Name()] {
-			if err := dropCodex(filepath.Join(h.state, "codex-homes", d.Name())); err != nil {
-				return err
-			}
+			drop(filepath.Join(h.state, "codex-homes", d.Name()))
 		}
 	}
 	if whole == nil {
-		return dropCodex(codexDir())
+		drop(codexDir())
+	} else {
+		h.outcome("codex", whole.Label(), writeCodex(codexDir(), whole.Value))
 	}
-	return writeCodex(codexDir(), whole.Value)
+	return errors.Join(errs...)
 }
 
 // codexHome is a folder for Codex with a login of its own and everything else
@@ -182,12 +188,13 @@ func dockerDir(scope string) string { return dockerPrefix + short(scope) }
 
 // dockerConfig is a configuration folder for docker with these logins and, for
 // the rest, what the bucket's own holds.
-func (h *Hand) dockerConfig(scope string, logins []bucket.Secret) (string, error) {
+func (h *Hand) dockerConfig(scope string, logins []bucket.Secret) (dir string, err error) {
+	dir = filepath.Join(h.mem, dockerDir(scope))
 	base := os.Getenv("DOCKER_CONFIG")
 	if base == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return "", err
+			return dir, err
 		}
 		base = filepath.Join(home, ".docker")
 	}
@@ -211,14 +218,13 @@ func (h *Hand) dockerConfig(scope string, logins []bucket.Secret) (string, error
 	delete(doc, "credHelpers")
 	b, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
-		return "", err
+		return dir, err
 	}
-	dir := filepath.Join(h.mem, dockerDir(scope))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
+		return dir, err
 	}
 	if err := mirror(base, dir, "config.json"); err != nil {
-		return "", err
+		return dir, err
 	}
 	return dir, h.write(filepath.Join(dir, "config.json"), b)
 }
@@ -229,19 +235,79 @@ func (h *Hand) dockerConfig(scope string, logins []bucket.Secret) (string, error
 // tokens come after a login that env has already, and win over it: one for a
 // repository only there, one for a task on its whole server.
 func (h *Hand) addGit(env []string, scope string, t Task, secrets []bucket.Secret) []string {
-	var keys []bucket.Secret
+	keys := sshKeys(secrets)
+	add, err := h.sshEnv(scope, keys)
+	h.outcome("ssh "+scope, "SSH keys", err)
+	env = append(env, add...)
+	h.mu.Lock()
+	b := h.bucket
+	h.mu.Unlock()
+	g := &gitSettings{env: env, n: configCount(env)}
+	first := g.n
+	for _, r := range t.Repos {
+		// A key for another repository of the task is none for this one.
+		mine := slices.DeleteFunc(slices.Clone(keys), func(s bucket.Secret) bool { return s.Repo != "" && s.Repo != r.Name })
+		for _, u := range b.Repos {
+			u = strings.TrimSpace(u)
+			if n, err := bucket.RepoName(u); err != nil || n != r.Name {
+				continue
+			}
+			// The bucket's git turns ssh addresses into https ones. With a key
+			// for its server this one stays, or becomes one again.
+			if host, ssh := gitid.RemoteHost(u); ssh && b.BySSH(mine, host) {
+				g.add("url."+u+".insteadOf", u)
+				if c, err := bucket.CloneURL(u); err == nil {
+					g.add("url."+u+".insteadOf", c)
+				}
+			}
+		}
+	}
+	if g.n > first {
+		g.env = append(g.env, "GIT_CONFIG_COUNT="+strconv.Itoa(g.n), handedFrom+"="+strconv.Itoa(first))
+	}
+	return h.addTokens(g.env, t, secrets, first)
+}
+
+func sshKeys(secrets []bucket.Secret) (keys []bucket.Secret) {
 	for _, s := range secrets {
 		if s.Kind == bucket.SecretSSH {
 			keys = append(keys, s)
 		}
 	}
-	add, err := h.sshEnv(scope, keys)
-	h.outcome("ssh "+scope, "SSH keys", err)
-	env = append(env, add...)
-	return h.addTokens(env, t, secrets)
+	return keys
 }
 
-func (h *Hand) addTokens(env []string, t Task, secrets []bucket.Secret) []string {
+// gitSettings adds to git's settings in an environment. The count is the
+// caller's to add.
+type gitSettings struct {
+	env []string
+	n   int
+}
+
+func (g *gitSettings) add(key, value string) {
+	g.env = append(g.env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", g.n, key), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", g.n, value))
+	g.n++
+}
+
+// lastSetting is what git takes for a key in env, or else this process.
+func lastSetting(env []string, key string) string {
+	in := map[string]string{}
+	for _, kv := range append(os.Environ(), env...) {
+		if k, v, ok := strings.Cut(kv, "="); ok && strings.HasPrefix(k, "GIT_CONFIG_") {
+			in[k] = v
+		}
+	}
+	for i := configCount(env) - 1; i >= 0; i-- {
+		if in["GIT_CONFIG_KEY_"+strconv.Itoa(i)] == key {
+			return in["GIT_CONFIG_VALUE_"+strconv.Itoa(i)]
+		}
+	}
+	return ""
+}
+
+// addTokens adds the git tokens. from is the first of git's settings in env
+// that is the secrets' already.
+func (h *Hand) addTokens(env []string, t Task, secrets []bucket.Secret, from int) []string {
 	var tokens []bucket.Secret
 	for _, s := range secrets {
 		if s.Kind == bucket.SecretGit {
@@ -250,35 +316,77 @@ func (h *Hand) addTokens(env []string, t Task, secrets []bucket.Secret) []string
 	}
 	// The narrowest last: of those that fit, git takes the last one.
 	slices.SortStableFunc(tokens, func(a, b bucket.Secret) int { return a.Rank() - b.Rank() })
-	n := configCount(env)
-	first := n
+	g := &gitSettings{env: env, n: configCount(env)}
+	first := g.n
+	login := h.loginIn(env)
 	for _, s := range tokens {
-		helper, err := h.tokenHelper(s)
+		places, err := h.tokenAt(s)
+		helper := ""
+		if err == nil {
+			helper, err = h.tokenHelper(s, lastSetting(env, "credential."+settings.HostURL(s.Name)+".helper"))
+		}
 		if h.outcome("git "+s.Key(), s.Label(), err); err != nil {
 			continue
 		}
-		for _, at := range h.tokenAt(s) {
+		for _, at := range places {
 			// The empty one first: it ends the list of those before it.
 			for _, v := range []string{"", helper} {
-				env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=credential.%s.helper", n, at), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", n, v))
-				n++
+				g.add("credential."+at+".helper", v)
 			}
 		}
-		// gh and glab know one token for a server. It is this one, unless there
-		// are other repositories and a login for them.
-		if kind := h.forgeKind(s.Name); s.Task != "" || len(t.Repos) == 1 || !loggedIn(env, kind) {
-			env = append(env, forgeEnv(kind, s)...)
+		// gh and glab know one token, or one for a server. It is this one,
+		// unless other repositories of the task need the login that is there.
+		kind := h.forgeKind(s.Name)
+		switch {
+		case !loggedIn(env, kind):
+		case login != "" && login != settings.HostKey(s.Name):
+			if slices.ContainsFunc(t.Repos, func(r Repo) bool { return h.hostOf(r.Name) == login }) {
+				continue
+			}
+		case s.Task == "" && len(t.Repos) != 1:
+			continue
+		}
+		g.env = append(g.env, forgeEnv(kind, s)...)
+	}
+	if g.n > first {
+		g.env = append(g.env, "GIT_CONFIG_COUNT="+strconv.Itoa(g.n), handedFrom+"="+strconv.Itoa(from), handedVar+"="+t.Slug)
+	}
+	return g.env
+}
+
+// loginIn is the server of the bucket's login that env has, "" for none.
+func (h *Hand) loginIn(env []string) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, kv := range slices.Backward(env) {
+		if id, ok := strings.CutPrefix(kv, "FRIDE_GIT_IDENTITY="); ok {
+			g, _ := h.bucket.Identity(id)
+			return settings.HostKey(g.Host)
 		}
 	}
-	if n > first {
-		env = append(env, "GIT_CONFIG_COUNT="+strconv.Itoa(n), handedVar+"="+t.Slug)
+	return ""
+}
+
+// hostOf is the server a repository of the bucket is at.
+func (h *Hand) hostOf(repo string) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, u := range h.bucket.Repos {
+		if n, err := bucket.RepoName(u); err == nil && n == repo {
+			host, _ := gitid.RemoteHost(u)
+			return settings.HostKey(host)
+		}
 	}
-	return env
+	return ""
 }
 
 // handedVar tells a fride that an agent runs that its environment has the git
 // tokens of this task already.
 const handedVar = "FRIDE_GIT_SECRETS"
+
+// handedFrom is the number of the first of git's settings (GIT_CONFIG_KEY_<n>)
+// that comes from the secrets.
+const handedFrom = "FRIDE_GIT_SECRETS_FROM"
 
 // Has reports whether this process was handed git tokens of the task slug. The
 // environment of the task's identity then is not to be put on top of its own
@@ -309,11 +417,12 @@ func configCount(env []string) int {
 	return n
 }
 
-// tokenAt are the addresses a git token is for.
-func (h *Hand) tokenAt(s bucket.Secret) []string {
+// tokenAt are the addresses a git token is for. A repository may be at another
+// server than when the token was set, which is not one to show it to.
+func (h *Hand) tokenAt(s bucket.Secret) ([]string, error) {
 	base := settings.HostURL(s.Name)
 	if s.Repo == "" {
-		return []string{base}
+		return []string{base}, nil
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -326,10 +435,13 @@ func (h *Hand) tokenAt(s bucket.Secret) []string {
 			continue
 		}
 		// git compares the whole address, and both ways to write it are used.
+		if err := bucket.TokenGoesTo(c, s.Name); err != nil {
+			return nil, err
+		}
 		c = strings.TrimSuffix(strings.TrimRight(c, "/"), ".git")
-		return []string{c, c + ".git"}
+		return []string{c, c + ".git"}, nil
 	}
-	return nil
+	return nil, errors.New("the bucket does not have that repository any more")
 }
 
 const tokenPrefix = "git-"
@@ -337,8 +449,9 @@ const tokenPrefix = "git-"
 func tokenFile(s bucket.Secret) string { return tokenPrefix + short(s.Key()) }
 
 // tokenHelper answers git from a file, so that the token is in no variable,
-// and a program that runs takes a new one.
-func (h *Hand) tokenHelper(s bucket.Secret) (string, error) {
+// and a program that runs takes a new one. When it was taken away, that program
+// gets the login from before it, whose helper is behind.
+func (h *Hand) tokenHelper(s bucket.Secret, behind string) (string, error) {
 	file := filepath.Join(h.mem, tokenFile(s))
 	user := s.User
 	if user == "" {
@@ -347,7 +460,11 @@ func (h *Hand) tokenHelper(s bucket.Secret) (string, error) {
 	if err := h.write(file, []byte("username="+user+"\npassword="+s.Value+"\n")); err != nil {
 		return "", err
 	}
-	return "!f() { test \"$1\" != get || cat " + quote(file) + "; }; f", nil
+	next := ":"
+	if cmd, ok := strings.CutPrefix(behind, "!"); ok {
+		next = cmd + ` "$@"`
+	}
+	return `!f() { if test -f ` + quote(file) + `; then test "$1" != get || cat ` + quote(file) + `; else ` + next + `; fi; }; f`, nil
 }
 
 // forgeKind tells the servers apart whose tools and user names differ. One of
@@ -439,17 +556,32 @@ func (a *keyAgent) set(keys []bucket.Secret) error {
 	if has == a.has {
 		return nil
 	}
-	ring := agent.NewKeyring()
+	// The old ones go first, whatever comes of the new.
+	a.ring, a.has = agent.NewKeyring(), ""
+	var errs []error
 	for _, k := range keys {
-		raw, err := ssh.ParseRawPrivateKey([]byte(k.Value))
-		if err != nil {
-			return errors.New(k.Label() + " cannot be read")
-		}
-		if err := ring.Add(agent.AddedKey{PrivateKey: raw, Comment: k.Name}); err != nil {
-			return err
+		if err := addKey(a.ring, k.Name, k.Value); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", k.Label(), err))
 		}
 	}
-	a.ring, a.has = ring, has
+	if len(errs) == 0 {
+		a.has = has
+	}
+	return errors.Join(errs...)
+}
+
+func addKey(ring agent.Agent, name, value string) error {
+	raw, err := ssh.ParseRawPrivateKey([]byte(value))
+	var locked *ssh.PassphraseMissingError
+	switch {
+	case errors.As(err, &locked):
+		return errors.New("the key has a passphrase, which nobody could type in the bucket; make a key without one for it")
+	case err != nil:
+		return errors.New("that is not a private SSH key ssh understands")
+	}
+	if err := ring.Add(agent.AddedKey{PrivateKey: raw, Comment: name}); err != nil {
+		return errors.New("ssh does not take a key of that type; make one with `ssh-keygen -t ed25519`")
+	}
 	return nil
 }
 
@@ -494,13 +626,11 @@ func (h *Hand) sshEnv(scope string, keys []bucket.Secret) ([]string, error) {
 		}
 		h.agents[scope] = a
 	}
-	if err := a.set(keys); err != nil {
+	err := a.set(keys)
+	if len(keys) == 0 {
 		return nil, err
 	}
-	if len(keys) == 0 {
-		return nil, nil
-	}
-	return []string{"SSH_AUTH_SOCK=" + a.sock, "GIT_SSH_COMMAND=" + gitSSH(h.state)}, nil
+	return []string{"SSH_AUTH_SOCK=" + a.sock, "GIT_SSH_COMMAND=" + gitSSH(h.state)}, err
 }
 
 // gitSSH is git's ssh with the agent's keys and nothing of the computer's. A
@@ -511,14 +641,4 @@ func gitSSH(state string) string {
 }
 
 // CheckKey says why an SSH key cannot be used.
-func CheckKey(value string) error {
-	_, err := ssh.ParseRawPrivateKey([]byte(value))
-	var locked *ssh.PassphraseMissingError
-	switch {
-	case errors.As(err, &locked):
-		return errors.New("the key has a passphrase, which nobody could type in the bucket; make a key without one for it")
-	case err != nil:
-		return errors.New("that is not a private SSH key ssh understands")
-	}
-	return nil
-}
+func CheckKey(value string) error { return addKey(agent.NewKeyring(), "", value) }

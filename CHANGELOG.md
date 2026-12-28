@@ -11,7 +11,8 @@
   this computer or of another bucket, and only the hosts it names. Its git
   tokens stay outside. Panels reach only the bucket they were made in.
   A new bucket asks for its git login, by a direct sign-in with GitHub or
-  GitLab or with an access token, and for who commits in it. Tasks move from
+  GitLab, with an access token, or by the identity a companion set, and for who
+  commits in it. Tasks move from
   `default` into a bucket, checked on arrival and with a copy kept for 30 days,
   as is a deleted bucket. `fride bucket` does the same in a terminal, and
   `fride task new --bucket` makes a task in one. What agents need beside the git

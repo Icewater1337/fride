@@ -803,11 +803,14 @@ function secretList(b) {
     rows.replaceChildren(...list.map(s => {
       const row = elt('div', 'baserow', icon('shield'), el('span', null, capital(s.label)),
         el('span', 'n', [s.guarded ? 'stays outside' : '', s.gone ? 'that task is gone' : '', 'set ' + new Date(s.changed).toLocaleDateString()].filter(Boolean).join(' · ')), el('span', 'sp'));
-      row.appendChild(button('Replace', 'mini', async () => { await setSecret(b, draw, s); }));
+      if (!s.gone) row.appendChild(button('Replace', 'mini', async () => { await setSecret(b, draw, s); }));
       row.appendChild(button('Remove', 'mini danger-mini', async () => {
         if (!await ask({ title: `Remove ${s.label}?`, body: 'Agents that start from now on do not get it. What runs already may still know it.', ok: 'Remove', danger: true })) return;
         const q = new URLSearchParams({ kind: s.kind, name: s.name || '', repo: s.repo || '', task: s.task || '' });
-        draw(await api.del(url + '?' + q));
+        try { draw(await api.del(url + '?' + q)); } catch (e) {
+          if (e.status === 502) draw(await api.get(url)); // gone, but not taken back in the running bucket
+          throw e;
+        }
       }));
       return row;
     }));
@@ -838,10 +841,11 @@ function selectOf(options, value) {
 async function setSecret(b, draw, old) {
   const repoName = u => u.replace(/\/+$/, '').replace(/\.git$/, '').split(/[/:]/).pop();
   const kind = selectOf(SECRET_KINDS.map(k => [k.id, k.label]), old ? old.kind : 'env');
-  const scope = selectOf([['', 'The whole bucket'],
-    ...(b.repos || []).map(u => ['repo:' + repoName(u), 'Tasks with ' + repoName(u)]),
-    ...state.tasks.filter(t => t.node === bucketAt(b.id)).map(t => ['task:' + t.slug, 'The task ' + (t.name || t.slug)])],
-  old ? (old.repo ? 'repo:' + old.repo : old.task ? 'task:' + old.task : '') : '');
+  // A secret that is there keeps its scope, whether or not that still is one to choose.
+  const scope = old ? selectOf([['', old.repo ? 'Tasks with ' + old.repo : old.task ? 'The task ' + old.task : 'The whole bucket']], '')
+    : selectOf([['', 'The whole bucket'],
+      ...(b.repos || []).map(u => ['repo:' + repoName(u), 'Tasks with ' + repoName(u)]),
+      ...state.tasks.filter(t => t.node === bucketAt(b.id)).map(t => ['task:' + t.slug, 'The task ' + (t.name || t.slug)])], '');
   const name = textInput(old ? old.name : '');
   const user = textInput(old ? old.user : '', 'account');
   const hosts = textInput(old ? (old.hosts || []).join(' ') : '', 'api.example.com');
@@ -852,7 +856,18 @@ async function setSecret(b, draw, old) {
   text.autocomplete = 'off';
   const file = el('input');
   file.type = 'file';
-  file.addEventListener('change', async () => { if (file.files[0]) text.value = await file.files[0].text(); });
+  let whole = ''; // the file as it is: a text field turns its line ends into others
+  text.addEventListener('input', () => { whole = ''; });
+  file.addEventListener('change', async () => {
+    if (!file.files[0]) return;
+    try { whole = text.value = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await file.files[0].arrayBuffer()); } catch {
+      whole = file.value = text.value = '';
+      said.textContent = 'That file holds bytes that are no text. A secret is text: keep the file as base64 and turn it back where it is needed.';
+      said.classList.remove('hidden');
+      return;
+    }
+    said.classList.add('hidden');
+  });
   for (const i of [kind, scope, name]) i.disabled = !!old;
   const form = el('div', 'secret-form');
   const said = el('div', 'warn hidden');
@@ -863,7 +878,7 @@ async function setSecret(b, draw, old) {
     form.replaceChildren(...[
       field('Kind', kind), el('p', 'hint', k.say),
       k.name ? field(k.name, name) : '',
-      k.user ? field('Account', user) : '',
+      k.user || (old && old.user) ? field('Account', user) : '',
       field('For', scope, k.narrow ? '' : 'The narrower one wins. It decides who is handed the secret; the tasks of a bucket are not walled off from each other.'),
       k.long ? field('Value', text) : field('Value', line),
       k.long ? field('Or from a file', file) : '',
@@ -877,22 +892,29 @@ async function setSecret(b, draw, old) {
     if (!await ask({ title: old ? `Replace ${old.label}` : `A secret for ${b.label}`, body: form, ok: 'Keep it', icon: 'shield' })) break;
     const k = now();
     const [way, ...at] = scope.value.split(':');
-    const req = { kind: k.id, name: k.name ? name.value.trim() : '', value: k.long ? text.value : line.value };
+    const req = { kind: k.id, name: k.name ? name.value.trim() : '', value: k.long ? whole || text.value : line.value };
     if (way) req[way] = at.join(':');
+    if (old && old.repo) req.repo = old.repo;
+    if (old && old.task) req.task = old.task;
     // A key or a file is taken as it is; anything else is one word or line.
     if (k.id !== 'file' && k.id !== 'ssh') req.value = req.value.trim();
-    if (k.user) req.user = user.value.trim();
+    if (k.user || (old && old.user)) req.user = user.value.trim();
     if (k.id === 'env' && b.isolated) req.hosts = hosts.value.split(/[\s,]+/).filter(Boolean);
     try {
       draw(await api.put(bucketURL(b, '/secrets'), req));
       toast('Kept. A variable or a login reaches the agents and terminals that start from here on.', 'ok', 7000);
       break;
     } catch (e) {
+      if (e.status === 502) { // kept, and the running bucket did not take it (yet)
+        toast(e.message, 'error', 9000);
+        api.get(bucketURL(b, '/secrets')).then(draw).catch(() => {});
+        break;
+      }
       said.textContent = e.message;
       said.classList.remove('hidden');
     }
   }
-  line.value = text.value = '';
+  line.value = text.value = whole = '';
 }
 
 /* ------------------------------------------------------------------ moving tasks out of "default" */

@@ -86,26 +86,39 @@ Everything else is inside. Guarding needs a virtual machine.
 The hosts a secret is for are reachable for as long as it is there.
 
 FrIDE keeps the values encrypted on this computer, outside of the bucket, and
-hands them in at each start. In a virtual machine they are in memory only, but
-for a Codex `auth.json`: Codex renews that login and writes it down, so make one
-for the bucket alone, with `CODEX_HOME=<an empty folder> codex login`, or the
-renewal ends the one you use yourself. With `runs_in: here`, files and tokens lie in the
-bucket's folder while it is awake.
+hands them in at each start. In a virtual machine they are in memory only, and
+with `runs_in: here` also in the bucket's folder while it is awake.
 
-A new value reaches files, SSH keys, registry logins and git tokens at once, and
-variables and agent logins with the next agent or terminal. The same goes for
-one you remove; what an agent has read, it knows. Deleting the bucket forgets
+The exception is Codex, which renews its login and writes it down: that one stays
+on the bucket's disk while it sleeps. Make a login for the bucket alone, with
+`CODEX_HOME=<an empty folder> codex login`, or the renewal ends the one you use
+yourself.
+
+A new value of a file, an SSH key, a registry login or a git token reaches at
+once what runs and had the old one. All else comes with the next agent or
+terminal: variables, agent logins, and the first secret of a kind. The same goes
+for one you remove; what an agent has read, it knows. If something you remove cannot
+be taken back from a running bucket, FrIDE stops the bucket. Deleting it forgets
 all of them, and moving or exporting a task takes none along.
 
 Good to know:
 
+- A secret is text. Keep a file with other bytes, such as a `.p12`, as base64 and
+  turn it back where it is needed.
+- A file for the whole bucket whose path starts with the name of a repository
+  goes to the tasks that have it.
 - A file that is there already stays, and the bucket says that the secret was
-  not handed over. `docker build` does not follow links: use a build secret.
+  not handed over. So it does where git would see the file, or where its folder
+  is a link. `docker build` does not follow links: use a build secret.
+- Some tools write a new file in place of the link. That one lies on the disk and
+  outlives the secret, and FrIDE never copies, shares or exports it.
 - With an SSH key for a git server and no login there, the bucket reaches it
-  over SSH. Otherwise addresses become HTTPS ones.
+  over SSH: all tasks with a key for the whole bucket, else those it is for.
+  Otherwise addresses become HTTPS ones.
 - An API key makes Claude Code ask once per bucket whether to use it.
 - `gh` and `glab` know one token per server: the task's, else the bucket's login,
-  or the repository's where the task has that one alone.
+  or the repository's where the task has that one alone. A login at a server
+  where the task has a repository is not replaced by a token for another server.
 
 ## Moving tasks out of `default`
 

@@ -3,10 +3,11 @@ package handed
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,8 +37,12 @@ type Hand struct {
 	state string // the engine's FRIDE_HOME
 	home  string // the bucket's own home folder, "" where it has none
 	mem   string
-	tasks func() []Task
+	tasks func() ([]Task, error)
 
+	// change is held for reading from picking secrets to the end of handing
+	// them over, and for writing while they are replaced: what is taken away
+	// must not come back from somebody who picked it just before.
+	change  sync.RWMutex
 	placing sync.Mutex // one at a time puts files in place
 
 	mu       sync.Mutex
@@ -51,7 +56,7 @@ type Hand struct {
 
 // New prepares the folder for the files. What an engine that ended badly left
 // in it is removed. walled says that the home folder is the bucket's own.
-func New(state string, walled bool, tasks func() []Task) (*Hand, error) {
+func New(state string, walled bool, tasks func() ([]Task, error)) (*Hand, error) {
 	h := &Hand{state: state, tasks: tasks, sum: map[string]string{}, agents: map[string]*keyAgent{},
 		used: map[string]bool{}, problems: map[string]string{}}
 	if walled {
@@ -62,7 +67,7 @@ func New(state string, walled bool, tasks func() []Task) (*Hand, error) {
 		h.home = home
 	}
 	h.mem = memDir(state)
-	if err := os.RemoveAll(h.mem); err != nil {
+	if err := removeAll(h.mem); err != nil {
 		return nil, err
 	}
 	// Mkdir and not MkdirAll: /dev/shm is everybody's, and a folder somebody
@@ -82,30 +87,33 @@ func (h *Hand) Close() {
 		a.close()
 	}
 	h.agents = map[string]*keyAgent{}
-	_ = os.RemoveAll(h.mem)
+	_ = removeAll(h.mem)
 }
 
 // Set replaces the secrets. Files, SSH keys and registry logins change at
 // once, for what runs too; a variable is what it was when a program started.
+// The error is that something could not be taken back. What could not be
+// handed over is among the Problems.
 func (h *Hand) Set(b bucket.Bucket, list []bucket.Secret) error {
+	h.change.Lock()
+	defer h.change.Unlock()
+	tasks, err := h.tasks()
+	if err != nil {
+		// Without the tasks everything would look as if nobody wanted it.
+		return fmt.Errorf("the tasks cannot be read, so nothing was changed: %w", err)
+	}
+	tasks = append([]Task{{}}, tasks...)
+	was := h.links(tasks)
 	h.mu.Lock()
 	h.bucket, h.list = b, slices.Clone(list)
 	h.problems = map[string]string{}
 	h.mu.Unlock()
 
-	var errs []error
-	if err := h.codexLogin(); err != nil {
-		errs = append(errs, fmt.Errorf("the login of Codex: %w", err))
-	}
-	if err := h.greeted(); err != nil {
-		errs = append(errs, err)
-	}
-	keep, scopes := map[string]bool{}, map[string]bool{}
-	for _, t := range append([]Task{{}}, h.tasks()...) {
+	err = h.codexLogin()
+	h.outcome("claude", "the login of Claude Code", h.greeted())
+	scopes := map[string]bool{}
+	for _, t := range tasks {
 		scopes[t.scope()] = true
-		for _, f := range h.files(t) {
-			keep[f.path] = true
-		}
 		h.mu.Lock()
 		used := h.used[t.scope()]
 		h.mu.Unlock()
@@ -115,52 +123,83 @@ func (h *Hand) Set(b bucket.Bucket, list []bucket.Secret) error {
 			h.placeAll(t)
 		}
 	}
-	if err := h.removeOthers(keep); err != nil {
-		errs = append(errs, err)
-	}
-	return errors.Join(append(errs, h.clear(list, scopes))...)
+	return errors.Join(err, h.clear(tasks, scopes, was))
 }
 
-// clear takes back the tokens that are gone, and the keys and logins of tasks
-// that are, and of FrIDE's own calls: those are made anew at the next one.
-func (h *Hand) clear(list []bucket.Secret, scopes map[string]bool) error {
+// clear takes back the files and tokens that are gone, and the keys and logins
+// of tasks that are, and of FrIDE's own calls: those are made anew at the next
+// one.
+func (h *Hand) clear(tasks []Task, scopes, was map[string]bool) error {
+	links, keep := h.links(tasks), map[string]bool{}
+	for p := range links {
+		keep[filepath.Base(h.real(p))] = true
+	}
+	h.removeLinks(links, was)
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	keep := map[string]bool{}
-	for _, s := range list {
+	for _, s := range h.list {
 		if s.Kind == bucket.SecretGit {
 			keep[tokenFile(s)] = true
 		}
 	}
+	var errs []error
 	for scope := range h.used {
 		if scopes[scope] {
 			continue
 		}
-		if a := h.agents[scope]; a != nil {
+		a := h.agents[scope]
+		if repos, ok := strings.CutPrefix(scope, gitScope); ok {
+			// A clone may be under way with it.
+			if a != nil {
+				errs = append(errs, a.set(sshKeys(h.pickLocked(reposOnly(strings.Split(repos, ","))))))
+			}
+			continue
+		}
+		if a != nil {
 			a.close()
 			delete(h.agents, scope)
 		}
 		delete(h.used, scope)
 	}
+	for _, t := range tasks {
+		if h.used[t.scope()] && (h.home == "" || slices.ContainsFunc(h.pickLocked(t), func(s bucket.Secret) bool { return s.Kind == bucket.SecretRegistry })) {
+			keep[dockerDir(t.scope())] = true
+		}
+	}
 	entries, err := os.ReadDir(h.mem)
 	if err != nil {
 		return err
 	}
-	for scope := range h.used {
-		if slices.ContainsFunc(h.pickLocked(h.taskOf(scope)), func(s bucket.Secret) bool { return s.Kind == bucket.SecretRegistry }) {
-			keep[dockerDir(scope)] = true
-		}
-	}
-	var errs []error
 	for _, e := range entries {
-		n := e.Name()
-		if (strings.HasPrefix(n, tokenPrefix) || strings.HasPrefix(n, dockerPrefix)) && !keep[n] {
+		if n := e.Name(); !keep[n] {
 			delete(h.sum, filepath.Join(h.mem, n))
 			delete(h.sum, filepath.Join(h.mem, n, "config.json"))
-			errs = append(errs, os.RemoveAll(filepath.Join(h.mem, n)))
+			errs = append(errs, removeAll(filepath.Join(h.mem, n)))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// links are the paths files are wanted at, in all tasks.
+func (h *Hand) links(tasks []Task) map[string]bool {
+	out := map[string]bool{}
+	for _, t := range tasks {
+		for _, f := range h.files(t) {
+			out[f.path] = true
+		}
+	}
+	return out
+}
+
+// removeAll removes for good what an agent may have made hard to remove.
+func removeAll(path string) error {
+	err := os.RemoveAll(path)
+	if errors.Is(err, fs.ErrPermission) {
+		_ = os.Chmod(filepath.Dir(path), 0o700)
+		_ = os.Chmod(path, 0o700)
+		err = os.RemoveAll(path)
+	}
+	return err
 }
 
 // Problems are the secrets that could not be handed over, for a person.
@@ -246,16 +285,20 @@ func (h *Hand) pickLocked(t Task) []bucket.Secret {
 	return out
 }
 
-// taskOf is the task a scope names, none for the bucket's.
-func (h *Hand) taskOf(scope string) Task { return h.task(strings.TrimPrefix(scope, taskScope)) }
-
 func (h *Hand) task(slug string) Task {
-	if slug != "" {
-		for _, t := range h.tasks() {
-			if t.Slug == slug {
-				return t
-			}
-		}
+	if slug == "" {
+		return Task{}
+	}
+	return h.find(func(t Task) bool { return t.Slug == slug })
+}
+
+// find is the first task that fits, one without a name when there is none:
+// what belongs to no task gets the whole bucket's secrets.
+func (h *Hand) find(fits func(Task) bool) Task {
+	tasks, err := h.tasks()
+	h.outcome("tasks", "the tasks cannot be read, so only what is the whole bucket's was handed over", err)
+	if i := slices.IndexFunc(tasks, fits); err == nil && i >= 0 {
+		return tasks[i]
 	}
 	return Task{}
 }
@@ -290,13 +333,27 @@ func (h *Hand) add(env []string, t Task) []string {
 		}
 	}
 	h.placeAll(t)
-	if len(registries) > 0 {
+	// Without a home folder of the bucket's own docker would find your logins,
+	// so there it is pointed elsewhere, whatever comes of it.
+	if len(registries) > 0 || h.home == "" {
 		dir, err := h.dockerConfig(t.scope(), registries)
-		if h.outcome("docker "+t.scope(), "registry logins", err); err == nil {
-			env = append(env, "DOCKER_CONFIG="+dir)
-		}
+		h.outcome("docker "+t.scope(), "registry logins", err)
+		env = append(env, "DOCKER_CONFIG="+dir)
+	}
+	h.mu.Lock()
+	scoped := slices.ContainsFunc(h.list, func(s bucket.Secret) bool { return s.Rank() > 0 })
+	h.mu.Unlock()
+	if scoped {
+		env = append(env, taskVar+"="+or(t.Slug, "-"))
 	}
 	return h.addGit(env, t.scope(), t, secrets)
+}
+
+func or(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
 }
 
 func (h *Hand) use(scope string) {
@@ -326,12 +383,19 @@ func (h *Hand) filePath(t Task, s bucket.Secret) string {
 	if t.Dir == "" {
 		return ""
 	}
+	in := func(repo string) int { return slices.IndexFunc(t.Repos, func(r Repo) bool { return r.Name == repo }) }
 	if s.Repo != "" {
-		for _, r := range t.Repos {
-			if r.Name == s.Repo {
-				return filepath.Join(r.Dir, name)
-			}
+		if i := in(s.Repo); i >= 0 {
+			return filepath.Join(t.Repos[i].Dir, name)
 		}
+		return ""
+	}
+	// The folder of a repository the task does not have stays away: with a
+	// file in it, it would look like a checkout.
+	if first, _, deeper := strings.Cut(s.Name, "/"); deeper && in(first) < 0 && slices.ContainsFunc(h.bucket.Repos, func(u string) bool {
+		n, err := bucket.RepoName(u)
+		return err == nil && n == first
+	}) {
 		return ""
 	}
 	return filepath.Join(t.Dir, name)
@@ -378,7 +442,10 @@ func (h *Hand) placeAll(t Task) {
 // place puts a link to the file where it is wanted. The content stays in
 // memory, git does not see it, and nothing that is there already is replaced.
 func (h *Hand) place(f file) error {
-	real := filepath.Join(h.mem, short(f.path)+"-"+filepath.Base(f.path))
+	real := h.real(f.path)
+	if err := direct(f.root, f.path); err != nil {
+		return err
+	}
 	if err := h.write(real, []byte(f.secret.Value)); err != nil {
 		return err
 	}
@@ -395,8 +462,10 @@ func (h *Hand) place(f file) error {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
+	var n note
 	if f.repo != "" {
-		if err := ignore(f.repo, f.path); err != nil {
+		var err error
+		if n, err = h.ignore(f.repo, f.path); err != nil {
 			return err
 		}
 	}
@@ -404,10 +473,39 @@ func (h *Hand) place(f file) error {
 		return err
 	}
 	// Noted before it is there: a link nobody knows of would stay for ever.
-	if err := h.note(f.path); err != nil {
+	if err := h.note(f.path, n); err != nil {
 		return err
 	}
 	return os.Symlink(real, f.path)
+}
+
+// real is where the content of the file at path is.
+func (h *Hand) real(path string) string {
+	return filepath.Join(h.mem, "file-"+short(path)+"-"+filepath.Base(path))
+}
+
+// direct refuses a path that goes through a link: the file would be somewhere
+// else than its name says, and git would look for it there.
+func direct(root, path string) error {
+	rel, err := filepath.Rel(root, filepath.Dir(path))
+	if err != nil || rel == "." {
+		return err
+	}
+	at := root
+	for _, d := range strings.Split(rel, string(filepath.Separator)) {
+		at = filepath.Join(at, d)
+		fi, err := os.Lstat(at)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !fi.IsDir() {
+			return fmt.Errorf("%s is no folder of its own there, but a link or a file", d)
+		}
+	}
+	return nil
 }
 
 // write keeps what a tool changed in the file since, until the secret itself
@@ -431,10 +529,10 @@ func (h *Hand) write(real string, b []byte) error {
 
 // ignore keeps git from taking the link into a commit, and with that a move or
 // an export of the task from carrying it.
-func ignore(repo, path string) error {
+func (h *Hand) ignore(repo, path string) (n note, err error) {
 	rel, err := filepath.Rel(repo, path)
 	if err != nil {
-		return err
+		return n, err
 	}
 	rel = filepath.ToSlash(rel)
 	git := func(args ...string) (string, error) {
@@ -442,84 +540,119 @@ func ignore(repo, path string) error {
 		return strings.TrimSpace(string(out)), err
 	}
 	if out, err := git("ls-files", "--", ":(literal)"+rel); err != nil {
-		return fmt.Errorf("asking git about it: %w", err)
+		return n, fmt.Errorf("asking git about it: %w", err)
 	} else if out != "" {
-		return errors.New("the repository has a file of that name, which stays")
+		return n, errors.New("the repository has a file of that name, which stays")
 	}
 	where, err := git("rev-parse", "--path-format=absolute", "--git-path", "info/exclude")
 	if err != nil {
-		return err
+		return n, err
 	}
 	line := "/" + strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`).Replace(rel)
 	b, err := os.ReadFile(where)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+		return n, err
 	}
-	if slices.Contains(strings.Split(string(b), "\n"), line) {
-		return nil
+	n = note{Exclude: where, Line: line}
+	added := false
+	if !slices.Contains(strings.Split(string(b), "\n"), line) {
+		if len(b) > 0 && b[len(b)-1] != '\n' {
+			b = append(b, '\n')
+		}
+		if err := os.MkdirAll(filepath.Dir(where), 0o755); err != nil {
+			return n, err
+		}
+		if err := atomicfile.Write(where, append(b, line+"\n"...), 0o644); err != nil {
+			return n, err
+		}
+		added = true
+	} else if !slices.Contains(slices.Collect(maps.Values(noted(h.state))), n) {
+		n = note{} // somebody else's line, and theirs to remove
 	}
-	if len(b) > 0 && b[len(b)-1] != '\n' {
-		b = append(b, '\n')
+	// A .gitignore of the repository may say the opposite, and wins.
+	if _, err := git("check-ignore", "-q", "--", rel); err != nil {
+		if added { // else another workspace of the repository needs it
+			unignore(n)
+		}
+		return n, errors.New("git does not ignore it there, by a rule of the repository's .gitignore, so it could end up in a commit")
 	}
-	if err := os.MkdirAll(filepath.Dir(where), 0o755); err != nil {
-		return err
+	return n, nil
+}
+
+// unignore takes a line back from git's list, for a file that may be there and
+// be somebody's work from now on.
+func unignore(n note) {
+	b, err := os.ReadFile(n.Exclude)
+	if n.Line == "" || err != nil || filepath.Base(n.Exclude) != "exclude" {
+		return
 	}
-	return atomicfile.Write(where, append(b, line+"\n"...), 0o644)
+	lines := strings.Split(string(b), "\n")
+	if i := slices.Index(lines, n.Line); i >= 0 {
+		if err := atomicfile.Write(n.Exclude, []byte(strings.Join(slices.Delete(lines, i, i+1), "\n")), 0o644); err != nil {
+			log.Printf("secrets: %v", err)
+		}
+	}
 }
 
 // The links are written down, by path alone, so that one whose secret went
 // away while the bucket slept is found again.
 
-func (h *Hand) notes() string { return filepath.Join(h.state, "handed.json") }
-
-func (h *Hand) links() (out []string) {
-	b, err := os.ReadFile(h.notes())
-	if err == nil {
-		_ = json.Unmarshal(b, &out)
-	}
-	return out
-}
+func (h *Hand) notes() string { return notes(h.state) }
 
 func (h *Hand) placed(path string) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return slices.Contains(h.links(), path)
+	_, ok := noted(h.state)[path]
+	return ok
 }
 
-func (h *Hand) note(path string) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	l := h.links()
-	if slices.Contains(l, path) {
+func (h *Hand) note(path string, n note) error {
+	l := noted(h.state)
+	if have, ok := l[path]; ok && (have == n || n == note{}) {
 		return nil
 	}
-	return atomicfile.WriteJSON(h.notes(), append(l, path), 0o600)
+	l[path] = n
+	return atomicfile.WriteJSON(h.notes(), l, 0o600)
 }
 
-// removeOthers takes away the links whose secret is gone. Only links: a file
-// that took one's place since is somebody's work.
-func (h *Hand) removeOthers(keep map[string]bool) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	have := h.links()
-	var left []string
-	for _, p := range have {
+// removeLinks takes away the links whose secret is gone. Only links: a file
+// that a tool put in one's place may hold somebody's work besides. It stays,
+// and stays noted, so that it is not passed on like any other file. was are the
+// paths of the secrets until now: what became of them is said once.
+func (h *Hand) removeLinks(keep, was map[string]bool) {
+	have := noted(h.state)
+	left := maps.Clone(have)
+	for p := range have {
 		if keep[p] {
-			left = append(left, p)
 			continue
 		}
-		if to, err := os.Readlink(p); err == nil && within(h.mem, to) {
-			if err := os.Remove(p); err != nil {
-				return err
+		fi, err := os.Lstat(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			delete(left, p)
+			continue
+		}
+		if err == nil && fi.Mode()&fs.ModeSymlink != 0 {
+			if to, _ := os.Readlink(p); within(h.mem, to) {
+				err = os.Remove(p)
+			} // else it is somebody else's by now
+			if err == nil {
+				delete(left, p)
+				continue
 			}
-			_ = os.Remove(to)
-			delete(h.sum, to)
+		} else if err == nil {
+			err = errors.New("its secret is gone, but a program wrote a file of its own there, which stays. Delete it if it still holds the value")
+		}
+		if was[p] {
+			h.outcome(p, p, err)
 		}
 	}
 	if len(left) == len(have) {
-		return nil
+		return
 	}
-	return atomicfile.WriteJSON(h.notes(), left, 0o600)
+	for p, n := range have {
+		if _, ok := left[p]; !ok && !slices.Contains(slices.Collect(maps.Values(left)), n) {
+			unignore(n)
+		}
+	}
+	h.outcome(h.notes(), "the list of the files", atomicfile.WriteJSON(h.notes(), left, 0o600))
 }
 
 func short(s string) string {

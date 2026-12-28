@@ -20,41 +20,43 @@ import (
 // bucket at its start. Nothing answers with a value.
 
 // secretInfos are a bucket's secrets without their values, which needs no key.
+// With an error they are those that can be read.
 func (s *Server) secretInfos(id string) ([]bucket.SecretInfo, error) {
 	notes, err := s.buckets.keep.Vault().Notes(id)
 	if err != nil {
 		return nil, fmt.Errorf("the secrets of this bucket cannot be read: %w", err)
 	}
 	out := []bucket.SecretInfo{}
+	var errs []error
 	for name, raw := range notes {
 		if !strings.HasPrefix(name, vault.Secret("")) {
 			continue
 		}
 		var i bucket.SecretInfo
 		if err := json.Unmarshal(raw, &i); err != nil || vault.Secret(i.Key()) != name {
-			return nil, fmt.Errorf("the secrets of this bucket cannot be read: %s is not as it was written", name)
+			errs = append(errs, fmt.Errorf("%s is damaged; set it again, or remove it", name))
+			continue
 		}
 		out = append(out, i)
 	}
 	slices.SortFunc(out, func(a, b bucket.SecretInfo) int { return strings.Compare(a.Key(), b.Key()) })
-	return out, nil
+	return out, errors.Join(errs...)
 }
 
-// secretsOf are a bucket's secrets for its engine.
+// secretsOf are a bucket's secrets for its engine. One whose value cannot be
+// read is an error, and among them without it.
 func (s *Server) secretsOf(b bucket.Bucket) ([]bucket.Secret, error) {
 	infos, err := s.secretInfos(b.ID)
-	if err != nil {
-		return nil, err
-	}
+	errs := []error{err}
 	var out []bucket.Secret
 	for _, i := range infos {
 		v, err := s.buckets.keep.Vault().Get(b.ID, vault.Secret(i.Key()))
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", i.Label(), err)
+			errs = append(errs, fmt.Errorf("%s: %w", i.Label(), err))
 		}
 		out = append(out, bucket.Secret{SecretInfo: i, Value: string(v)})
 	}
-	return out, nil
+	return out, errors.Join(errs...)
 }
 
 // secretView is what is shown of a secret.
@@ -89,21 +91,23 @@ func (s *Server) handleSecrets(w http.ResponseWriter, r *http.Request, id string
 	}
 	list := func(code int) {
 		infos, err := s.secretInfos(id)
-		if err != nil {
+		if infos == nil {
 			writeErr(w, 500, err)
 			return
+		}
+		problems := []string{}
+		if err != nil {
+			problems = strings.Split(err.Error(), "\n")
 		}
 		out := []secretView{}
 		for _, i := range infos {
 			out = append(out, secretView{SecretInfo: i, Label: i.Label(), Guarded: len(i.Guarded(b)) > 0,
 				Gone: i.Task != "" && !s.taskCreated(id, i.Task).Equal(i.TaskCreated)})
 		}
-		v, _ := s.findBucket(id)
-		ans := map[string]any{"secrets": out}
-		if v.Info != nil {
-			ans["problems"] = v.Info.Problems
+		if v, _ := s.findBucket(id); v.Info != nil {
+			problems = append(problems, v.Info.Problems...)
 		}
-		writeJSON(w, code, ans)
+		writeJSON(w, code, map[string]any{"secrets": out, "problems": problems})
 	}
 	keep := s.buckets.keep.Vault()
 	switch r.Method {
@@ -141,12 +145,12 @@ func (s *Server) handleSecrets(w http.ResponseWriter, r *http.Request, id string
 	case http.MethodDelete:
 		q := r.URL.Query()
 		i := bucket.SecretInfo{Kind: q.Get("kind"), Name: q.Get("name"), Repo: q.Get("repo"), Task: q.Get("task")}
-		infos, err := s.secretInfos(id)
+		notes, err := keep.Notes(id)
 		if err != nil {
 			writeErr(w, 500, err)
 			return
 		}
-		if !slices.ContainsFunc(infos, func(o bucket.SecretInfo) bool { return o.Key() == i.Key() }) {
+		if _, ok := notes[vault.Secret(i.Key())]; !ok {
 			writeErr(w, 404, fmt.Errorf("the bucket has no such secret"))
 			return
 		}

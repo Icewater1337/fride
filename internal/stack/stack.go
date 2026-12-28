@@ -183,6 +183,7 @@ func Up(cfg *config.Config, slug string, opt UpOptions) (*Status, error) {
 	if !running && cfg.Settings != nil && cfg.Settings.RebaseOnUp {
 		warnings = append(warnings, rebaseBranches(cfg, slug, opts)...)
 	}
+	handed.Place(slug) // before FrIDE writes files of its own there
 	// The services read the copied files (secrets) when they start: a key set
 	// in another workspace since, or at home, has to be there first.
 	refreshed, notes := workspace.RefreshCopies(cfg, slug)
@@ -303,7 +304,7 @@ func rebaseBranches(cfg *config.Config, slug string, o TaskOpts) []string {
 	if err != nil {
 		return []string{"not rebased: " + err.Error()}
 	}
-	env = handed.Add(env, slug)
+	env = handed.Again(handed.Add(env, slug))
 	var notes []string
 	for _, r := range o.Repos {
 		dir := cfg.RepoDir(slug, r.Name)
@@ -526,6 +527,9 @@ func runStop(cfg *config.Config, slug string, s recordedService) error {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, Shell(), "-c", s.Stop)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = s.Dir, log, log
+	if env := handed.Add(nil, slug); env != nil {
+		cmd.Env = append(append(os.Environ(), "PWD="+s.Dir), env...)
+	}
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("%v (its output is in `fride stack logs %s %s`)", err, slug, s.Name)
 	}

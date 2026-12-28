@@ -62,6 +62,7 @@ func TestSecretValidate(t *testing.T) {
 		"user of a variable":          {here, mk("env", "A", "x", user)},
 		"git token for all":           {here, mk("git", "github.com", "x")},
 		"another server":              {here, mk("git", "gitlab.com", "x", repo("backend"))},
+		"in the clear":                {Bucket{RunsIn: Here, Repos: []string{"http://github.com/team/backend"}}, mk("git", "github.com", "x", repo("backend"))},
 		"two words":                   {here, mk("git", "github.com", "x y", task)},
 		"guarded without a wall":      {here, mk("env", "A", "x", only("api.example.com"))},
 		"guarded for this computer":   {walled, mk("env", "A", "x", only("localhost"))},
@@ -76,6 +77,21 @@ func TestSecretValidate(t *testing.T) {
 		} else if len(c.s.Value) > 3 && strings.Contains(err.Error(), c.s.Value) {
 			t.Errorf("%s: the error holds the value", name)
 		}
+	}
+}
+
+// TestFewerServersIsLess: a variable that is to go to one server less is
+// something taken away, also when the bucket still reaches that server.
+func TestFewerServersIsLess(t *testing.T) {
+	with := func(hosts ...string) access {
+		return accessOf(Hello{Bucket: Bucket{RunsIn: Sbx, Network: []string{"b.example.com"}},
+			Secrets: []Secret{{SecretInfo{Kind: SecretEnv, Name: "KEY", Hosts: hosts}, "x"}}})
+	}
+	if !with("a.example.com", "b.example.com").beyond(with("a.example.com")) {
+		t.Error("one server less counts for nothing")
+	}
+	if with("a.example.com").beyond(with("a.example.com", "b.example.com")) {
+		t.Error("one more counts as less")
 	}
 }
 

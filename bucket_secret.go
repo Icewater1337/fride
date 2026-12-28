@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Icewater1337/fride/internal/bucket"
 )
@@ -52,6 +53,7 @@ func bucketSecret(args []string) {
 			Guarded bool   `json:"guarded"`
 			Gone    bool   `json:"gone"`
 		} `json:"secrets"`
+		Problems []string `json:"problems"`
 	}
 	i := bucket.SecretInfo{Repo: repo, Task: task, User: user, Hosts: hosts}
 	what := ""
@@ -82,14 +84,17 @@ func bucketSecret(args []string) {
 		}
 	case what == "set" && i.Kind != "":
 		v := secretValue(i, file)
-		check(serverCall("PUT", at, bucket.Secret{SecretInfo: i, Value: v}, nil, 5*time.Minute))
+		check(serverCall("PUT", at, bucket.Secret{SecretInfo: i, Value: v}, &have, 5*time.Minute))
 		fmt.Printf("The bucket has %s now. A variable or a login reaches the agents and terminals that start from here on.\n", i.Label())
 	case what == "rm" && i.Kind != "":
 		q := url.Values{"kind": {i.Kind}, "name": {i.Name}, "repo": {i.Repo}, "task": {i.Task}}
-		check(serverCall("DELETE", at+"?"+q.Encode(), nil, nil, 5*time.Minute))
+		check(serverCall("DELETE", at+"?"+q.Encode(), nil, &have, 5*time.Minute))
 		fmt.Printf("The bucket does not have %s any more. What runs already may still know it.\n", i.Label())
 	default:
 		check(usage)
+	}
+	for _, p := range have.Problems {
+		fmt.Println("  ! " + p)
 	}
 }
 
@@ -110,6 +115,9 @@ func secretValue(i bucket.SecretInfo, file string) string {
 		return a.secret("Value of " + i.Label() + " (not shown)")
 	}
 	check(err)
+	if !utf8.Valid(b) {
+		check(fmt.Errorf("%s holds bytes that are no text. A secret is text: keep the file as base64 and turn it back where it is needed", i.Label()))
+	}
 	if whole {
 		return string(b)
 	}

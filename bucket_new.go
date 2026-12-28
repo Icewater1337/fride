@@ -441,8 +441,11 @@ func flagValues(args []string, name string) (vals, rest []string) {
 
 type bucketInfo struct {
 	bucket.View
-	Label  string `json:"label"`
-	Tasks  int    `json:"tasks"`
+	Label string `json:"label"`
+	Tasks int    `json:"tasks"`
+	Info  struct {
+		Problems []string `json:"problems"`
+	} `json:"info"`
 	Logins map[string]struct {
 		signin.Status
 		Warning string `json:"warning"`
@@ -467,6 +470,9 @@ func bucketLs(w io.Writer) {
 		fmt.Fprintf(w, "%-20s %-10s %-14s %5d  %s\n", b.ID, b.State, wall, b.Tasks, b.Label)
 		if b.Error != "" {
 			fmt.Fprintf(w, "    ! %s\n", b.Error)
+		}
+		for _, p := range b.Info.Problems {
+			fmt.Fprintf(w, "    ! not handed over: %s\n", p)
 		}
 		for _, id := range b.Git.Identities {
 			if l := b.Logins[id.ID]; l.Warning != "" {

@@ -1,17 +1,23 @@
 package handed
 
 import (
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -38,6 +44,7 @@ type world struct {
 	*Hand
 	t     *testing.T
 	list  []Task
+	err   error
 	state string
 	b     bucket.Bucket
 }
@@ -76,7 +83,7 @@ func newWorld(t *testing.T) *world {
 	add("one", "backend")
 	add("two", "frontend", "backend")
 	add("bare")
-	h, err := New(w.state, false, func() []Task { return w.list })
+	h, err := New(w.state, false, func() ([]Task, error) { return w.list, w.err })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -311,7 +318,12 @@ func TestFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bare, "conf/shared.json"), []byte("mine"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	w.set(scoped("file", ".env", "repo:backend", "KEY=new\n"))
+	if err := w.Set(w.b, []bucket.Secret{scoped("file", ".env", "repo:backend", "KEY=new\n")}); err != nil {
+		t.Fatal(err)
+	}
+	if p := w.Problems(); len(p) != 1 || !strings.Contains(p[0], "shared.json") {
+		t.Errorf("problems: %v", p)
+	}
 	if got := read(env); got != "KEY=new\n" {
 		t.Errorf("%s holds %q", env, got)
 	}
@@ -327,7 +339,7 @@ func TestFiles(t *testing.T) {
 	if got := read(env); got != "" {
 		t.Errorf("still readable: %q", got)
 	}
-	h, err := New(w.state, false, func() []Task { return w.list })
+	h, err := New(w.state, false, func() ([]Task, error) { return w.list, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,6 +398,303 @@ func TestFileThatIsThere(t *testing.T) {
 	}
 }
 
+// TestTakenBack: whatever an agent did to its files and folders, the value of a
+// secret that was removed is nowhere any more, and a file that took the place
+// of its link stays known as one not to pass on.
+func TestTakenBack(t *testing.T) {
+	w := newWorld(t)
+	secret := scoped("file", "conf/key", "", "top-secret")
+	w.set(secret, scoped("codex", "", "", `{"tokens":{}}`), scoped("git", "github.com", "task:one", "one-token"))
+	Add(nil, "one")
+	conf := func(i int) string { return filepath.Join(w.list[i].Dir, "conf") }
+	// One folder cannot be written to, one link is gone, one is a file now.
+	if err := os.Chmod(conf(0), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(conf(0), 0o700) })
+	if err := os.Remove(filepath.Join(conf(1), "key")); err != nil {
+		t.Fatal(err)
+	}
+	inPlace := filepath.Join(conf(2), "key")
+	if err := os.Remove(inPlace); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(inPlace, []byte("top-secret and more"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(w.mem, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(os.Getenv("CODEX_HOME"), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Set(w.b, nil); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := filepath.Glob(filepath.Join(w.mem, "[^d]*")); err != nil || len(left) > 0 {
+		t.Errorf("still there: %v %v", left, err)
+	}
+	if _, err := os.Stat(filepath.Join(os.Getenv("CODEX_HOME"), "auth.json")); !os.IsNotExist(err) {
+		t.Errorf("the login of Codex: %v", err)
+	}
+	if p := w.Problems(); len(p) != 2 {
+		t.Errorf("problems: %v", p)
+	}
+	if !Paths(w.state)[inPlace] {
+		t.Error("the file in the link's place would be passed on")
+	}
+	w.set()
+	if !Paths(w.state)[inPlace] {
+		t.Error("forgotten at the next change")
+	}
+	// Another task's folder goes with it.
+	if err := os.RemoveAll(w.list[2].Dir); err != nil {
+		t.Fatal(err)
+	}
+	w.set()
+	if Paths(w.state)[inPlace] {
+		t.Error("the file of a task that is gone is still noted")
+	}
+	// An agent can write into the list of links. It leads nowhere else.
+	victim := filepath.Join(w.state, "victim")
+	link := filepath.Join(w.list[1].Dir, "link")
+	if err := errors.Join(os.WriteFile(victim, nil, 0o600), os.Symlink(w.mem+"/../victim", link),
+		os.WriteFile(notes(w.state), []byte(fmt.Sprintf("[%q]", link)), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	w.set()
+	if _, err := os.Stat(victim); err != nil {
+		t.Error(err)
+	}
+	if Through(w.state, link) != link {
+		t.Error("a link out of the folder is followed")
+	}
+}
+
+// TestTheExcludeLine: git ignores the path only for as long as there is a link
+// in one of the workspaces, and a line that was the user's stays.
+func TestTheExcludeLine(t *testing.T) {
+	w := newWorld(t)
+	repo := w.list[0].Repos[0].Dir
+	exclude := filepath.Join(repo, ".git", "info", "exclude")
+	if err := os.WriteFile(exclude, []byte("/mine\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w.set(scoped("file", ".env", "repo:backend", "x"), scoped("file", "mine", "repo:backend", "x"))
+	if b, _ := os.ReadFile(exclude); string(b) != "/mine\n/.env\n" {
+		t.Errorf("with the files: %q", b)
+	}
+	w.set(scoped("file", ".env", "repo:backend", "y"))
+	w.set()
+	if b, _ := os.ReadFile(exclude); string(b) != "/mine\n" {
+		t.Errorf("without them: %q", b)
+	}
+}
+
+// TestADamagedList: the list of the files is only a help, and no reason to fail.
+func TestADamagedList(t *testing.T) {
+	for _, s := range []string{"null", "[]", "{", ""} {
+		w := newWorld(t)
+		if err := os.MkdirAll(filepath.Dir(notes(w.state)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(notes(w.state), []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		w.set(scoped("file", ".env", "repo:backend", "x"))
+		if b, _ := os.ReadFile(filepath.Join(w.list[0].Repos[0].Dir, ".env")); string(b) != "x" || len(Paths(w.state)) == 0 {
+			t.Errorf("%q: %q, %v", s, b, Paths(w.state))
+		}
+	}
+}
+
+// TestFoldersOfRepositories: in a task that lacks the repository a file for the
+// whole bucket makes no folder that looks like its checkout.
+func TestFoldersOfRepositories(t *testing.T) {
+	w := newWorld(t)
+	w.set(scoped("file", "frontend/.env", "", "x"), scoped("file", "conf/a", "", "x"))
+	if _, err := os.Lstat(filepath.Join(w.list[0].Dir, "frontend")); !os.IsNotExist(err) {
+		t.Errorf("the folder of a repository that is not in the task: %v", err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(w.list[1].Dir, "frontend", ".env")); string(b) != "x" {
+		t.Error("the task that has it did not get the file")
+	}
+	// A workspace that is deleted keeps nothing of them.
+	ws := w.list[2].Dir
+	Clear(w.state, ws)
+	if left, _ := os.ReadDir(ws); len(left) != 0 {
+		t.Errorf("left: %v", left)
+	}
+}
+
+// TestTasksThatCannotBeRead: not knowing the tasks is no reason to take back
+// what they have, nor to say that all went well.
+func TestTasksThatCannotBeRead(t *testing.T) {
+	w := newWorld(t)
+	key, public := newKey(t)
+	w.set(scoped("file", ".env", "repo:backend", "x"), scoped("ssh", "git.example.com", "task:one", key))
+	sock := value(Add(nil, "one"), "SSH_AUTH_SOCK")
+	w.err = errors.New("damaged")
+	if err := w.Set(w.b, nil); err == nil {
+		t.Error("taken as if there were no tasks")
+	}
+	if got := agentKeys(t, sock, map[string]string{string(public.Marshal()): "key"}); len(got) != 1 {
+		t.Errorf("keys: %v", got)
+	}
+	if b, _ := os.ReadFile(filepath.Join(w.list[0].Repos[0].Dir, ".env")); string(b) != "x" {
+		t.Error("the file is gone")
+	}
+	if env := Add(nil, "one"); value(env, "SSH_AUTH_SOCK") != "" || len(w.Problems()) == 0 {
+		t.Errorf("%v, %v", env, w.Problems())
+	}
+}
+
+// TestSetWhileAgentsStart: what is taken away does not come back from somebody
+// who asked for it at the same moment.
+func TestSetWhileAgentsStart(t *testing.T) {
+	w := newWorld(t)
+	key, _ := newKey(t)
+	pw := scoped("registry", "registry.example.com", "", "pw")
+	pw.User = "jane"
+	all := []bucket.Secret{scoped("git", "github.com", "repo:backend", "backend-token"), scoped("ssh", "git.example.com", "", key), pw,
+		scoped("file", ".env", "repo:backend", "x")}
+	for range 15 {
+		w.set(all...)
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Go(func() { Add(nil, "one"); AddGit(nil, "backend"); AddForge(nil, "one", "backend", "github.com") })
+		}
+		w.set()
+		wg.Wait()
+		left, _ := filepath.Glob(filepath.Join(w.mem, "[^d]*"))
+		if len(left) > 0 {
+			t.Fatalf("back again: %v", left)
+		}
+		if b, _ := os.ReadFile(filepath.Join(value(Add(nil, "one"), "DOCKER_CONFIG"), "config.json")); strings.Contains(string(b), "registry.example.com") {
+			t.Fatal("the registry's login is back")
+		}
+	}
+}
+
+// TestAddressesWithAKey: git goes over ssh to a repository a key is for, in the
+// tasks that have the key, and over https everywhere else.
+func TestAddressesWithAKey(t *testing.T) {
+	w := newWorld(t)
+	w.b.Repos = []string{"git@git.example.com:team/backend.git", "git@git.example.com:team/frontend"}
+	conf := filepath.Join(w.state, "gitconfig")
+	if err := os.WriteFile(conf, []byte("[url \"https://git.example.com/\"]\n\tinsteadOf = git@git.example.com:\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	key, _ := newKey(t)
+	w.set(scoped("ssh", "git.example.com", "repo:frontend", key))
+	goes := func(env []string, address string) string {
+		return strings.TrimSpace(run(t, append(env, "GIT_CONFIG_GLOBAL="+conf), "", t.TempDir(), "git", "ls-remote", "--get-url", address))
+	}
+	one, two, clone := Add(nil, "one"), Add(nil, "two"), AddGit(nil, "frontend")
+	for _, c := range []struct {
+		env      []string
+		of, want string
+	}{
+		{two, "git@git.example.com:team/frontend", "git@git.example.com:team/frontend"},
+		{two, "https://git.example.com/team/frontend.git", "git@git.example.com:team/frontend.git"},
+		{clone, "git@git.example.com:team/frontend", "git@git.example.com:team/frontend"},
+		{two, "git@git.example.com:team/backend.git", "https://git.example.com/team/backend.git"},
+		{one, "git@git.example.com:team/frontend", "https://git.example.com/team/frontend"},
+	} {
+		if got := goes(slices.Clone(c.env), c.of); got != c.want {
+			t.Errorf("%s goes to %s, want %s", c.of, got, c.want)
+		}
+	}
+	// The key of a clone that is under way stays when something else changes.
+	sock := value(clone, "SSH_AUTH_SOCK")
+	w.set(scoped("ssh", "git.example.com", "repo:frontend", key), scoped("env", "A", "", "x"))
+	if out := run(t, []string{"SSH_AUTH_SOCK=" + sock}, "", "", "ssh-add", "-l"); !strings.Contains(out, "SHA256") {
+		t.Errorf("the clone's agent: %s", out)
+	}
+}
+
+// TestAFrideInATask: a fride that an agent runs puts the task's login on top of
+// what it has. The tokens stay above that.
+func TestAFrideInATask(t *testing.T) {
+	w := newWorld(t)
+	w.set(scoped("git", "github.com", "repo:backend", "backend-token"))
+	login := func(n int) []string {
+		return []string{fmt.Sprintf("GIT_CONFIG_KEY_%d=credential.https://github.com.helper", n), fmt.Sprintf("GIT_CONFIG_VALUE_%d=", n),
+			fmt.Sprintf("GIT_CONFIG_KEY_%d=credential.https://github.com.helper", n+1), fmt.Sprintf("GIT_CONFIG_VALUE_%d=!echo username=x; echo password=login; :", n+1),
+			fmt.Sprintf("GIT_CONFIG_COUNT=%d", n+2)}
+	}
+	outer := Add(login(0), "one")
+	for _, kv := range outer {
+		k, v, _ := strings.Cut(kv, "=")
+		t.Setenv(k, v)
+	}
+	ask := func(env []string) string {
+		return run(t, append(slices.Clone(env), "GIT_TERMINAL_PROMPT=0"), "protocol=https\nhost=github.com\npath=team/backend.git\n\n", t.TempDir(),
+			"git", "-c", "credential.useHttpPath=true", "credential", "fill")
+	}
+	Use(nil)
+	inner := login(configCount(nil))
+	if got := ask(inner); !strings.Contains(got, "password=login") {
+		t.Fatalf("the test sees nothing: %s", got)
+	}
+	if got := ask(Again(inner)); !strings.Contains(got, "password=backend-token") {
+		t.Errorf("the login is above the token: %s", got)
+	}
+	if got := AddGit(nil, "backend"); got != nil {
+		t.Errorf("without a login of its own: %v", got)
+	}
+	// Taken away, a program that runs gets the bucket's login.
+	w.set()
+	if got := ask(outer); !strings.Contains(got, "password=login") {
+		t.Errorf("after the token was removed: %s", got)
+	}
+}
+
+// TestNotThere: a place where git would see the file, or that is somewhere
+// else in truth, is refused.
+func TestNotThere(t *testing.T) {
+	w := newWorld(t)
+	repo, away := w.list[0].Repos[0].Dir, t.TempDir()
+	if err := errors.Join(os.Symlink(away, filepath.Join(repo, "conf")),
+		os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("!.env.local\n"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Set(w.b, []bucket.Secret{scoped("file", "conf/key", "repo:backend", "x"), scoped("file", ".env.local", "repo:backend", "x")}); err != nil {
+		t.Fatal(err)
+	}
+	if e, _ := os.ReadDir(away); len(e) > 0 {
+		t.Errorf("a file outside of the repository: %v", e)
+	}
+	if _, err := os.Lstat(filepath.Join(repo, ".env.local")); !os.IsNotExist(err) {
+		t.Errorf("a link git sees: %v", err)
+	}
+	if p := strings.Join(w.Problems(), "\n"); !strings.Contains(p, "conf") || !strings.Contains(p, ".gitignore") {
+		t.Errorf("problems: %s", p)
+	}
+}
+
+// TestDockerIsTheBuckets: without a home folder of its own a bucket's docker
+// never gets to the user's logins, whether it has one itself or not.
+func TestDockerIsTheBuckets(t *testing.T) {
+	w := newWorld(t)
+	own := filepath.Join(os.Getenv("HOME"), ".docker")
+	if err := errors.Join(os.MkdirAll(own, 0o700), os.WriteFile(filepath.Join(own, "config.json"),
+		[]byte(`{"auths":{"mine.example.com":{"auth":"bWluZQ=="}},"credsStore":"keychain","currentContext":"vm"}`), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	login := scoped("registry", "registry.example.com", "", "pw")
+	login.User = "jane"
+	for _, list := range [][]bucket.Secret{nil, {login}, nil} {
+		w.set(list...)
+		dir := value(Add(nil, "one"), "DOCKER_CONFIG")
+		b, err := os.ReadFile(filepath.Join(dir, "config.json"))
+		if s := string(b); err != nil || dir == own || strings.Contains(s, "mine.example.com") || strings.Contains(s, "credsStore") ||
+			!strings.Contains(s, `"vm"`) || strings.Contains(s, "registry.example.com") != (list != nil) {
+			t.Errorf("%d logins: %v %s", len(list), err, s)
+		}
+	}
+}
+
 // TestGitTokens asks git itself which token it takes where.
 func TestGitTokens(t *testing.T) {
 	w := newWorld(t)
@@ -435,11 +744,42 @@ func TestGitTokens(t *testing.T) {
 	}{
 		{one, "GH_TOKEN", "backend-token"}, {one, "GITLAB_TOKEN", "gitlab-token"}, {one, "GITLAB_HOST", "gitlab.example.com"},
 		{two, "GH_TOKEN", "two-token"}, {two, "GITLAB_TOKEN", ""}, {bare, "GH_TOKEN", "login"},
-		{AddForge(login, "one", "backend"), "GH_TOKEN", "backend-token"},
-		{AddForge(login, "two", "frontend"), "GH_TOKEN", "two-token"},
+		{AddForge(login, "one", "backend", "github.com"), "GH_TOKEN", "backend-token"},
+		{AddForge(login, "two", "frontend", "github.com"), "GH_TOKEN", "two-token"},
 	} {
 		if got := value(c.env, c.name); got != c.tok {
 			t.Errorf("%s is %q, want %q", c.name, got, c.tok)
+		}
+	}
+	// Neither gets a token of another server, which it would show to this one.
+	if e := AddForge(nil, "one", "backend", "gitlab.com"); value(e, "GITLAB_TOKEN") != "" || value(e, "GH_TOKEN") != "" {
+		t.Errorf("for another server: %v", e)
+	}
+	// A task's token for one server leaves glab the login for the other, where
+	// the task has a repository.
+	b := w.b
+	b.Repos = append(slices.Clone(b.Repos), "https://gitlab.com/team/web")
+	b.Git.Identities = []bucket.Identity{{GitIdentity: settings.GitIdentity{ID: "lab", Kind: "gitlab", Host: "gitlab.com"}}}
+	if err := w.Set(b, []bucket.Secret{scoped("git", "gitlab.example.com", "task:one", "gitlab-token")}); err != nil {
+		t.Fatal(err)
+	}
+	lab := []string{"FRIDE_GIT_IDENTITY=lab", "GITLAB_TOKEN=lab-login", "GITLAB_HOST=gitlab.com"}
+	if got := value(Add(lab, "one"), "GITLAB_TOKEN"); got != "gitlab-token" {
+		t.Errorf("no repository at the login's server: %s", got)
+	}
+	w.list[0].Repos = append(w.list[0].Repos, Repo{Name: "web", Dir: t.TempDir()})
+	if got := value(Add(lab, "one"), "GITLAB_TOKEN"); got != "lab-login" {
+		t.Errorf("a repository at the login's server: %s", got)
+	}
+	// Nor git, when a repository has moved since the token was set.
+	for _, u := range []string{"https://git.example.com/team/backend", "http://github.com/team/backend"} {
+		b := w.b
+		b.Repos = []string{u}
+		if err := w.Set(b, []bucket.Secret{scoped("git", "github.com", "repo:backend", "backend-token")}); err != nil {
+			t.Fatal(err)
+		}
+		if e := strings.Join(AddGit(nil, "backend"), " "); strings.Contains(e, "credential.") || len(w.Problems()) != 1 {
+			t.Errorf("%s: %s, %v", u, e, w.Problems())
 		}
 	}
 	// No value stands in the settings git gets, which it prints.
@@ -481,6 +821,13 @@ func TestKeysOfRunningPrograms(t *testing.T) {
 	if got := agentKeys(t, sock, pubs); !slices.Equal(got, []string{"b"}) {
 		t.Errorf("after a change: %v", got)
 	}
+	if err := w.Set(w.b, []bucket.Secret{scoped("ssh", "git.example.com", "", "-----BEGIN nonsense")}); err != nil {
+		t.Fatal(err)
+	}
+	if got := agentKeys(t, sock, pubs); len(got) != 0 || len(w.Problems()) == 0 {
+		t.Errorf("after one that does not work: %v, %v", got, w.Problems())
+	}
+	w.set(scoped("ssh", "git.example.com", "", b))
 	w.set()
 	if got := agentKeys(t, sock, pubs); len(got) != 0 {
 		t.Errorf("after it was taken away: %v", got)
@@ -513,7 +860,15 @@ func TestCheckKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range []string{string(pem.EncodeToMemory(locked)), "-----BEGIN OPENSSH PRIVATE KEY-----\nx\n-----END OPENSSH PRIVATE KEY-----\n", "x"} {
+	old, err := ecdsa.GenerateKey(elliptic.P224(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalECPrivateKey(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der})), string(pem.EncodeToMemory(locked)), "-----BEGIN OPENSSH PRIVATE KEY-----\nx\n-----END OPENSSH PRIVATE KEY-----\n", "x"} {
 		if err := CheckKey(bad); err == nil {
 			t.Errorf("taken: %.40s", bad)
 		}

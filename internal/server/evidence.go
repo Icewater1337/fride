@@ -69,7 +69,7 @@ func (s *Server) prRef(t *store.Task) func(url string) (string, *forge.Ref) {
 					continue
 				}
 				ref, err := s.prs.watch.Client.Ref(ctx, forge.Target{Repo: r.Name, Dir: dir, Branch: r.Branch,
-					Kind: kind, Host: host, Project: project, Env: handed.AddForge(env, t.Slug, r.Name)}, url)
+					Kind: kind, Host: host, Project: project, Env: handed.AddForge(env, t.Slug, r.Name, host)}, url)
 				if err == nil {
 					a = answer{r.Name, ref}
 					break

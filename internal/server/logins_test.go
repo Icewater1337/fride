@@ -143,6 +143,72 @@ func TestALoginIsNotSentInTheClear(t *testing.T) {
 
 // A bucket uses the companion's login only when told to, follows what the
 // companion does to it, and never gets one of the user's own by its name.
+// TestASecretThatCannotBeRead: a bucket that runs goes on, with an error that
+// says which one, and it can be removed.
+func TestASecretThatCannotBeRead(t *testing.T) {
+	s := front(t, webEngines{"one": func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "{}") }}, "one:here")
+	m := s.buckets.m
+	put := func(name string) *httptest.ResponseRecorder {
+		return do(t, http.HandlerFunc(s.handleBuckets), "PUT", "/api/buckets/one/secrets", fmt.Sprintf(`{"kind":"env","name":%q,"value":"v"}`, name))
+	}
+	for _, n := range []string{"A", "B"} {
+		if w := put(n); w.Code != 200 {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+	}
+	if _, err := m.Start(context.Background(), "one"); err != nil {
+		t.Fatal(err)
+	}
+	awake := func(when string) {
+		t.Helper()
+		if m.Engine("one") == nil {
+			t.Fatalf("%s: it was stopped", when)
+		}
+	}
+	file := filepath.Join(bucket.Dir(s.cfg.StateDir), "one", "vault.json")
+	damage := func(name, field, to string) {
+		t.Helper()
+		// The others stay to the byte: their notes are sealed in with them.
+		var v struct {
+			Items map[string]map[string]json.RawMessage `json:"items"`
+		}
+		b, err := os.ReadFile(file)
+		if err != nil || json.Unmarshal(b, &v) != nil {
+			t.Fatal(err)
+		}
+		for k, it := range v.Items {
+			if strings.Contains(k, name) {
+				it[field] = json.RawMessage(to)
+			}
+		}
+		b, _ = json.Marshal(v)
+		if err := os.WriteFile(file, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	remove := func(name string) *httptest.ResponseRecorder {
+		return do(t, http.HandlerFunc(s.handleBuckets), "DELETE", "/api/buckets/one/secrets?kind=env&name="+name, "")
+	}
+	damage("env//A", "sealed", `"AAAA"`)
+	if w := put("C"); w.Code != 502 || !strings.Contains(w.Body.String(), "variable A") {
+		t.Errorf("%d %s", w.Code, w.Body)
+	}
+	awake("a value that is damaged")
+	if w := remove("A"); w.Code != 200 {
+		t.Errorf("removing it: %d %s", w.Code, w.Body)
+	}
+	awake("it is removed")
+	damage("env//B", "note", `"x"`)
+	if w := do(t, http.HandlerFunc(s.handleBuckets), "GET", "/api/buckets/one/secrets", ""); w.Code != 200 || !strings.Contains(w.Body.String(), `"C"`) ||
+		!strings.Contains(w.Body.String(), "env//B is damaged") {
+		t.Errorf("the list: %d %s", w.Code, w.Body)
+	}
+	if w := remove("B"); w.Code != 200 {
+		t.Errorf("removing it: %d %s", w.Code, w.Body)
+	}
+	awake("the other one is removed")
+}
+
 func TestTheCompanionsLogin(t *testing.T) {
 	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v3/installation/repositories" {

@@ -96,7 +96,8 @@ type slot struct {
 }
 
 // access is what a bucket can use of the world: hosts, and logins by id. The
-// other secrets count as logins, by their key.
+// other secrets count as logins, by their key and by each server one is sent
+// to from outside.
 type access struct {
 	hosts  []string
 	logins []string
@@ -111,6 +112,9 @@ func accessOf(h Hello) access {
 	}
 	for _, s := range h.Secrets {
 		a.logins = append(a.logins, s.Key())
+		for _, at := range s.Guarded(h.Bucket) {
+			a.logins = append(a.logins, s.Key()+" at "+at)
+		}
 	}
 	return a
 }

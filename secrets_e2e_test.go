@@ -101,6 +101,7 @@ func TestSecretsOfABucket(t *testing.T) {
 	set("value-for-lib\n", "env", "API_KEY", "--repo", "lib")
 	set("value-for-one\n", "env", "ONLY_ONE", "--task", "one")
 	set("LOCAL=value-in-a-file\n", "file", ".env.secret", "--repo", "app")
+	set("ALL=value-in-a-file-of-all\n", "file", "all.env")
 	set("sk-ant-oat01-login-of-claude", "claude")
 	set("sk-login-of-codex", "codex")
 	set("sk-login-of-codex-in-two", "codex", "--task", "two")
@@ -125,7 +126,7 @@ func TestSecretsOfABucket(t *testing.T) {
 		t.Errorf("default took a secret: %s", out)
 	}
 	list, err := l.fride("", "bucket", "secret", "work")
-	if err != nil || strings.Count(list, "\n") != 11 || !strings.Contains(list, "The variable API_KEY of lib") && !strings.Contains(list, "the variable API_KEY of lib") {
+	if err != nil || strings.Count(list, "\n") != 12 || !strings.Contains(list, "The variable API_KEY of lib") && !strings.Contains(list, "the variable API_KEY of lib") {
 		t.Errorf("the list: %v\n%s", err, list)
 	}
 
@@ -182,17 +183,50 @@ func TestSecretsOfABucket(t *testing.T) {
 		t.Fatal(err)
 	}
 	c["defaultProfile"], c["profiles"] = "local", map[string]any{"local": map[string]any{"services": map[string]any{
-		"app": map[string]any{"repo": "app", "run": `printf %s "$API_KEY" | git hash-object --stdin > ../stack.txt; exec sleep 1000`, "port": freeBase(t)}}}}
+		"app": map[string]any{"repo": "app", "run": `printf %s "$API_KEY" | git hash-object --stdin > ../stack.txt; exec sleep 1000`, "port": freeBase(t),
+			"stop":  `test ! -f ../stack.txt || printf %s "$API_KEY" | git hash-object --stdin > ../stopped.txt`,
+			"files": map[string]any{".env.secret": map[string]string{"ADDED": "1"}}}}}}
 	writeJSONFile(t, cfg, c)
 	f.call("POST", "/api/node/@work/config", nil, nil)
 	f.call("POST", "/api/node/@work/tasks/two/stack/up", map[string]any{"force": true}, nil)
-	stack := ""
-	for end := time.Now().Add(20 * time.Second); len(stack) < 40 && time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
-		b, _ := os.ReadFile(filepath.Join(l.home, "buckets", "work", "workspaces", "two", "stack.txt"))
-		stack = strings.TrimSpace(string(b))
+	stackHas := func(slug, want string) {
+		t.Helper()
+		stack := ""
+		for end := time.Now().Add(20 * time.Second); len(stack) < 40 && time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+			b, _ := os.ReadFile(filepath.Join(l.home, "buckets", "work", "workspaces", slug, "stack.txt"))
+			stack = strings.TrimSpace(string(b))
+		}
+		if stack != hashOf(want) {
+			t.Errorf("the stack of %s has another API_KEY: %q%s", slug, stack, f.logs())
+		}
 	}
-	if stack != hashOf("value-for-lib") {
-		t.Errorf("the stack has another API_KEY: %q%s", stack, f.logs())
+	stackHas("two", "value-for-lib")
+	// Started from the terminal of another task it has its own all the same.
+	f.shell("@work", "two", `"`+l.bin+`" stack up one --force`)
+	stackHas("one", "value-of-the-variable")
+	f.call("POST", "/api/node/@work/tasks/one/stack/down", nil, nil)
+	if b, _ := os.ReadFile(filepath.Join(l.home, "buckets", "work", "workspaces", "one", "stopped.txt")); strings.TrimSpace(string(b)) != hashOf("value-of-the-variable") {
+		t.Errorf("the command that stops it has another API_KEY: %q", b)
+	}
+	// Also when nothing ran in the task before: its file is there when the
+	// stack adds to it. Deleted, the task leaves no folder behind.
+	task("@work", "Four", "app")
+	f.call("POST", "/api/node/@work/tasks/four/stack/up", map[string]any{"force": true}, nil)
+	stackHas("four", "value-of-the-variable")
+	four := filepath.Join(l.home, "buckets", "work", "workspaces", "four")
+	if fi, err := os.Lstat(filepath.Join(four, "app", ".env.secret")); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("the file is no link: %v", err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(four, "app", ".env.secret")); string(b) != "LOCAL=value-in-a-file\nADDED=1\n" {
+		t.Errorf("the file of a new task's stack: %d bytes", len(b))
+	}
+	f.call("POST", "/api/node/@work/tasks/four/stack/down", nil, nil)
+	for _, n := range []string{"stack.txt", "stopped.txt"} {
+		_ = os.Remove(filepath.Join(four, n))
+	}
+	out := f.shell("@work", "two", `"`+l.bin+`" task rm four`)
+	if left, err := os.ReadDir(four); !os.IsNotExist(err) {
+		t.Errorf("left of the task: %v\n%s", left, out)
 	}
 
 	// The export of a task, made by its agent, and all answers and logs.
@@ -279,7 +313,23 @@ func TestSecretsOfABucket(t *testing.T) {
 			t.Errorf("after they were taken away, no %s:\n%s", want, got)
 		}
 	}
-	// Deleted, the bucket leaves none behind, in the trash either.
+	// Deleted, awake or asleep, the bucket leaves none behind, in the trash
+	// either.
+	for _, state := range []string{"awake", "asleep"} {
+		set("sk-login-of-codex", "codex")
+		set("sk-login-of-codex-in-two", "codex", "--task", "two")
+		set("LOCAL=value-in-a-file\n", "file", ".env.secret", "--repo", "app")
+		f.shell("@work", "two", "true")
+		if state == "asleep" {
+			f.call("POST", "/api/buckets/work/stop", nil, nil)
+		}
+		var d struct{ Entry string }
+		f.call("DELETE", "/api/buckets/work?confirm=work", nil, &d)
+		disk("after it was deleted "+state, filepath.Join(l.home, "buckets", "other", "home", "secrets"))
+		f.call("POST", "/api/deleted-buckets/"+d.Entry+"/restore", nil, nil)
+		f.call("POST", "/api/buckets/work/start", nil, nil)
+		f.awake("work")
+	}
 	f.call("DELETE", "/api/buckets/work?confirm=work", nil, nil)
 	if found, _ := filepath.Glob(filepath.Join(l.home, "*", "*", "vault.json")); len(found) != 1 {
 		t.Errorf("vaults left: %v", found)
