@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Icewater1337/fride/internal/files"
+	"github.com/Icewater1337/fride/internal/handed"
 	"github.com/Icewater1337/fride/internal/panels"
 	"github.com/Icewater1337/fride/internal/procgroup"
 )
@@ -267,13 +268,13 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, fmt.Errorf("cmd is empty"))
 		return
 	}
-	dir, env := s.cfg.WorkspaceRoot, []string(nil)
+	dir, env := s.cfg.WorkspaceRoot, handed.Add(nil, "")
 	if req.Task != "" {
 		if _, err := s.st.Get(req.Task); err != nil {
 			writeErr(w, 404, err)
 			return
 		}
-		dir, env = s.cfg.WorkspaceDir(req.Task), s.taskGitEnv(req.Task)
+		dir, env = s.cfg.WorkspaceDir(req.Task), s.taskEnv(req.Task)
 	}
 	if req.Dir != "" {
 		d, err := files.SafeJoin(dir, req.Dir)

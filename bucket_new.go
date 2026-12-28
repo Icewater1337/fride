@@ -103,9 +103,13 @@ type signinAnswer struct {
 }
 
 // signInHere signs in at a git server and returns the finished sign-in. It is
-// cancelled when the command ends before a bucket took it.
-func signInHere(a *asker, kind, host string, byToken bool) signinAnswer {
+// cancelled when the command ends before a bucket took it. companion is the
+// companion's git identity to use instead, if any.
+func signInHere(a *asker, kind, host string, byToken bool, companion string) signinAnswer {
 	req := map[string]string{"kind": kind, "host": host}
+	if companion != "" {
+		req["companion"], byToken = companion, false
+	}
 	for {
 		if byToken {
 			req["token"] = a.secret("Access token for " + host + " (not shown)")
@@ -167,8 +171,35 @@ func signInHere(a *asker, kind, host string, byToken bool) signinAnswer {
 	}
 }
 
+// companionLogins are the git identities the companion gave this FrIDE.
+func companionLogins() (out []settings.GitIdentity) {
+	var have struct {
+		Identities []struct {
+			settings.GitIdentity
+			Managed  bool `json:"managed"`
+			HasToken bool `json:"has_token"`
+		} `json:"identities"`
+	}
+	apiCall("GET", "/api/git/identities", nil, &have, time.Minute)
+	for _, g := range have.Identities {
+		if g.Managed && g.HasToken {
+			out = append(out, g.GitIdentity)
+		}
+	}
+	return out
+}
+
 // askLogin asks which git server, and signs in. ok is false for "not now".
-func askLogin(a *asker, kind, host string, byToken, browser bool) (id settings.GitIdentity, from signinAnswer, ok bool) {
+// companion is the companion's git identity to use, which says where, too.
+func askLogin(a *asker, kind, host string, byToken, browser bool, companion string) (id settings.GitIdentity, from signinAnswer, ok bool) {
+	given := companionLogins()
+	if companion != "" {
+		at := slices.IndexFunc(given, func(g settings.GitIdentity) bool { return g.ID == companion })
+		if at < 0 {
+			fail(fmt.Errorf("the companion gives no login %q", companion))
+		}
+		kind, host = given[at].Kind, given[at].Host
+	}
 	if kind == "" {
 		switch strings.ToLower(a.ask("Git login: github, gitlab, other, or none for not now", "github")) {
 		case "github":
@@ -193,13 +224,21 @@ func askLogin(a *asker, kind, host string, byToken, browser bool) (id settings.G
 		def := map[string]string{settings.GitHub: "github.com", settings.GitLab: "gitlab.com"}[kind]
 		host = a.ask("Its server", def)
 	}
+	if companion == "" && !byToken && !browser {
+		for _, g := range given {
+			if g.Kind == kind && settings.HostKey(g.Host) == settings.HostKey(host) && a.yes(fmt.Sprintf("Use the login %s of the companion?", g.ID), false) {
+				companion = g.ID
+				break
+			}
+		}
+	}
 	if kind == settings.Generic {
 		byToken = true
 	}
-	if !byToken && !browser {
+	if companion == "" && !byToken && !browser {
 		byToken = strings.HasPrefix(strings.ToLower(a.ask("Sign in with a code in the browser, or with an access token? (code/token)", "code")), "t")
 	}
-	from = signInHere(a, kind, host, byToken)
+	from = signInHere(a, kind, host, byToken, companion)
 	name := kind
 	if kind == settings.Generic {
 		name = "git"
@@ -209,6 +248,7 @@ func askLogin(a *asker, kind, host string, byToken, browser bool) (id settings.G
 
 const bucketNewUsage = `usage: fride bucket new [<name>] [--color <c>] [--no-wall]
          [--login github|gitlab|other|none] [--host <server>] [--token | --code]
+         [--companion <git identity of the companion>]
          [--commit-name <n>] [--commit-email <e>] [--repo <address>]... [--yes]
 What no flag answers is asked.`
 
@@ -217,6 +257,7 @@ func bucketNew(args []string) {
 	color, args := flagValue(args, "--color")
 	kind, args := flagValue(args, "--login")
 	host, args := flagValue(args, "--host")
+	companion, args := flagValue(args, "--companion")
 	person, args := flagValue(args, "--commit-name")
 	email, args := flagValue(args, "--commit-email")
 	noWall, args := flagBool(args, "--no-wall")
@@ -267,7 +308,7 @@ func bucketNew(args []string) {
 		b.RunsIn = bucket.Here
 	}
 
-	id, from, signed := askLogin(a, kind, host, byToken, byCode)
+	id, from, signed := askLogin(a, kind, host, byToken, byCode, companion)
 	fmt.Println("\nWho commits in this bucket? This computer's own git settings are never used in it.")
 	if person == "" {
 		person = a.ask("  Name", from.Account.Name)
@@ -400,8 +441,11 @@ func flagValues(args []string, name string) (vals, rest []string) {
 
 type bucketInfo struct {
 	bucket.View
-	Label  string `json:"label"`
-	Tasks  int    `json:"tasks"`
+	Label string `json:"label"`
+	Tasks int    `json:"tasks"`
+	Info  struct {
+		Problems []string `json:"problems"`
+	} `json:"info"`
 	Logins map[string]struct {
 		signin.Status
 		Warning string `json:"warning"`
@@ -426,6 +470,9 @@ func bucketLs(w io.Writer) {
 		fmt.Fprintf(w, "%-20s %-10s %-14s %5d  %s\n", b.ID, b.State, wall, b.Tasks, b.Label)
 		if b.Error != "" {
 			fmt.Fprintf(w, "    ! %s\n", b.Error)
+		}
+		for _, p := range b.Info.Problems {
+			fmt.Fprintf(w, "    ! not handed over: %s\n", p)
 		}
 		for _, id := range b.Git.Identities {
 			if l := b.Logins[id.ID]; l.Warning != "" {
@@ -461,12 +508,12 @@ func bucketSignIn(id, login string, add bool) {
 	req := map[string]any{}
 	if at >= 0 {
 		have := b.Git.Identities[at]
-		_, from, _ := askLogin(a, have.Kind, have.Host, false, false)
+		_, from, _ := askLogin(a, have.Kind, have.Host, false, false, "")
 		req["signin"] = from.ID
 	} else if login != "" {
 		check(fmt.Errorf("the bucket %s has no login %q", b.ID, login))
 	} else {
-		n, from, ok := askLogin(a, "", "", false, false)
+		n, from, ok := askLogin(a, "", "", false, false, "")
 		if !ok {
 			return
 		}

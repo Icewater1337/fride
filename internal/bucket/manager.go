@@ -95,17 +95,25 @@ type slot struct {
 	late time.Time
 }
 
-// access is what a bucket can use of the world: hosts, and logins by id.
+// access is what a bucket can use of the world: hosts, and logins by id. The
+// other secrets count as logins, by their key and by each server one is sent
+// to from outside.
 type access struct {
 	hosts  []string
 	logins []string
 }
 
-func accessOf(b Bucket, tokens map[string]string) access {
-	a := access{hosts: ownHosts(b)}
-	for id, t := range tokens {
+func accessOf(h Hello) access {
+	a := access{hosts: ownHosts(h.Bucket, h.Secrets...)}
+	for id, t := range h.Tokens {
 		if t != "" {
 			a.logins = append(a.logins, id)
+		}
+	}
+	for _, s := range h.Secrets {
+		a.logins = append(a.logins, s.Key())
+		for _, at := range s.Guarded(h.Bucket) {
+			a.logins = append(a.logins, s.Key()+" at "+at)
 		}
 	}
 	return a
@@ -480,7 +488,7 @@ func (m *Manager) run(ctx context.Context, s *slot, place Place, b Bucket, o Lau
 	if err != nil {
 		return nil, err
 	}
-	s.open = accessOf(b, o.Hello.Tokens)
+	s.open = accessOf(o.Hello)
 	return &Engine{Process: p, Bucket: b.ID, Key: o.Hello.Key, Walled: b.Walled()}, nil
 }
 
@@ -582,7 +590,7 @@ func (m *Manager) bring(s *slot, e *Engine) error {
 	if err = try(); err != nil {
 		err = try()
 	}
-	now := accessOf(b, h.Tokens)
+	now := accessOf(h)
 	if err == nil {
 		s.open = now
 		return nil

@@ -492,8 +492,9 @@ func (p *SbxPlace) Ready(ctx context.Context, o Launch) (Hello, error) {
 	if err != nil {
 		return h, err
 	}
-	openNet, left, nerr := p.closeNetwork(ctx, name, o.Bucket)
-	giveLogins, stand, lerr := p.takeLogins(ctx, name, o.Bucket, o.Hello.Tokens)
+	openNet, left, nerr := p.closeNetwork(ctx, name, o.Bucket, o.Hello.Secrets)
+	has := guards(o.Hello)
+	giveLogins, lerr := p.takeGuarded(ctx, name, o.Bucket, has)
 	if err := errors.Join(nerr, lerr); err != nil {
 		return h, err
 	}
@@ -503,11 +504,20 @@ func (p *SbxPlace) Ready(ctx context.Context, o Launch) (Hello, error) {
 	if err := errors.Join(openNet(), giveLogins()); err != nil {
 		return h, err
 	}
-	tokens := map[string]string{}
-	for id := range o.Hello.Tokens {
-		tokens[id] = stand[id] // "" where the token was taken away
+	stand := map[string]string{}
+	for _, g := range has {
+		stand[g.id] = placeholder(name, g.id)
 	}
-	h.Tokens = tokens
+	h.Tokens = map[string]string{}
+	for id := range o.Hello.Tokens {
+		h.Tokens[id] = stand[id] // "" where the token was taken away
+	}
+	h.Secrets = slices.Clone(o.Hello.Secrets)
+	for i, s := range h.Secrets {
+		if v := stand[s.TokenID()]; v != "" {
+			h.Secrets[i].Value = v
+		}
+	}
 	return h, nil
 }
 

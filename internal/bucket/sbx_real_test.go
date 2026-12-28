@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -47,7 +48,8 @@ func (l testLog) Write(b []byte) (int, error) { l.t.Logf("%s", bytes.TrimSpace(b
 
 // The token of a login never enters the sandbox, and its server gets it all
 // the same: from git, which sends it as a password, and from the tools that
-// send it as it is. One that was renewed is used without any telling.
+// send it as it is. One that was renewed is used without any telling. So do
+// other guarded secrets for the same server, each its own.
 func TestRealSandboxGuardsLogins(t *testing.T) {
 	p, o := realPlace(t)
 	var mu sync.Mutex
@@ -73,13 +75,25 @@ func TestRealSandboxGuardsLogins(t *testing.T) {
 	}
 	const first, second = "fake-token-one-0123456789", "fake-token-two-0123456789"
 	write(first)
-	p.Token = func(string, string, string) string { return "/bin/cat '" + file + "'" }
+	const token, variable = "fake-token-for-a-repository", "fake-value-of-a-variable"
+	secrets := []Secret{
+		{SecretInfo{Kind: SecretGit, Name: "localhost:" + port, Repo: "app"}, token},
+		{SecretInfo{Kind: SecretEnv, Name: "KEY", Hosts: []string{"localhost"}}, variable},
+	}
+	if err := errors.Join(os.WriteFile(file+"-git", []byte(token), 0o600), os.WriteFile(file+"-env", []byte(variable), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	p.Token = func(_, id, _ string) string {
+		of := map[string]string{"forge": file, secrets[0].TokenID(): file + "-git", secrets[1].TokenID(): file + "-env"}[id]
+		return "/bin/cat '" + of + "'"
+	}
 	// Inside, this computer is host.docker.internal; sbx's proxy and with that
 	// its rules and secrets call it localhost.
-	p.allow = map[string]string{"localhost:" + port: "localhost:" + port}
+	p.allow = map[string]string{"localhost:" + port: "localhost:" + port, "localhost": "localhost:" + port}
 	o.Bucket.Git = Git{Identities: []Identity{{SignIn: SignInToken, GitIdentity: settings.GitIdentity{
 		ID: "forge", Kind: settings.GitLab, Host: "localhost:" + port, Name: "Jane", Email: "jane@example.com"}}}}
 	o.Hello.Bucket, o.Hello.Tokens = o.Bucket, map[string]string{"forge": first}
+	o.Hello.Secrets = secrets
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	proc, err := p.Start(ctx, o)
@@ -95,7 +109,7 @@ func TestRealSandboxGuardsLogins(t *testing.T) {
 	if !strings.HasPrefix(stand, placeholderPrefix) {
 		t.Fatalf("the engine gets %q", stand)
 	}
-	ask := func(want string) {
+	ask := func(stand, want string) {
 		t.Helper()
 		mu.Lock()
 		got = nil
@@ -119,7 +133,7 @@ func TestRealSandboxGuardsLogins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s, ok := sbxSecretNames(out); !ok || len(s.Custom) != 1 || strings.Join(s.Custom[0].Targets, " ") != "localhost" {
+	if s, ok := sbxSecretNames(out); !ok || len(s.Custom) != 3 || strings.Join(s.Custom[0].Targets, " ") != "localhost" {
 		t.Errorf("the sandbox's logins: %+v", s)
 	}
 	if out, err = p.run(ctx, nil, "policy", "ls", "--json"); err != nil {
@@ -129,19 +143,21 @@ func TestRealSandboxGuardsLogins(t *testing.T) {
 	if _, drop, fixed := ruleChanges(rules, o.State.Sandbox, nil); len(drop) == 0 || len(fixed) > 0 {
 		t.Errorf("the sandbox's own rules: %d, and %v that cannot be removed", len(drop), fixed)
 	}
-	ask(first)
+	ask(stand, first)
+	ask(h.Secrets[0].Value, token)
+	ask(h.Secrets[1].Value, variable)
 	write(second)
-	ask(second)
+	ask(stand, second)
 
-	out, err = p.exec(ctx, o.State.Sandbox, nil, `sudo grep -rlsF -e "$1" -e "$2" /home /root /etc /run /tmp /var/tmp || true
-		sudo sh -c 'cat /proc/[0-9]*/environ' 2>/dev/null | tr '\0' '\n' | grep -F -e "$1" -e "$2" | grep -v '^_=' || true`, first, second)
+	out, err = p.exec(ctx, o.State.Sandbox, nil, `sudo grep -rlsF -e "$1" -e "$2" -e "$3" -e "$4" /home /root /etc /run /tmp /var/tmp || true
+		sudo sh -c 'cat /proc/[0-9]*/environ' 2>/dev/null | tr '\0' '\n' | grep -F -e "$1" -e "$2" -e "$3" -e "$4" | grep -v '^_=' || true`, first, second, token, variable)
 	if err != nil || len(bytes.TrimSpace(out)) > 0 {
 		t.Errorf("the token is in the sandbox: %v %s", err, out)
 	}
 
 	// Without the login the sandbox has no more than anybody.
-	o.Hello.Tokens = map[string]string{"forge": ""}
-	if h, err = p.Ready(ctx, o); err != nil || h.Tokens["forge"] != "" {
+	o.Hello.Tokens, o.Hello.Secrets = map[string]string{"forge": ""}, nil
+	if h, err = p.Ready(ctx, o); err != nil || h.Tokens["forge"] != "" || len(h.Secrets) != 0 {
 		t.Errorf("taken away, the engine still gets %q, %v", h.Tokens["forge"], err)
 	}
 	mu.Lock()

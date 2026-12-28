@@ -287,7 +287,15 @@ func TestDeleteAndTakeBack(t *testing.T) {
 	}
 	f := m.Files("work")
 	secret := filepath.Join(f.Home(), "secrets", "git", "gl")
-	for _, n := range []string{filepath.Join(f.Root, "vault.json"), secret, filepath.Join(f.Workspaces(), "a", "file")} {
+	told := 0
+	m.Tell = func(_ context.Context, e *Engine, h Hello) error {
+		if told++; e == nil || h.Bucket.ID != "work" || h.Secrets != nil {
+			t.Errorf("told %+v", h)
+		}
+		return errors.New("busy")
+	}
+	for _, n := range []string{filepath.Join(f.Root, "vault.json"), secret, filepath.Join(f.Home(), "codex", "auth.json"),
+		filepath.Join(f.Home(), "codex-homes", "ab", "auth.json"), filepath.Join(f.Home(), "handed", "git-ab"), filepath.Join(f.Workspaces(), "a", "file")} {
 		if err := errors.Join(os.MkdirAll(filepath.Dir(n), 0o700), os.WriteFile(n, []byte("x"), 0o600)); err != nil {
 			t.Fatal(err)
 		}
@@ -307,7 +315,10 @@ func TestDeleteAndTakeBack(t *testing.T) {
 	if l := m.DeletedBuckets(); len(l) != 1 || l[0].Tasks != 3 || l[0].Entry != d.Entry || l[0].Bucket.ID != "work" {
 		t.Errorf("the trash: %+v", l)
 	}
-	for _, n := range []string{"vault.json", "home/secrets"} {
+	if told != 1 {
+		t.Errorf("it was told %d times to take back its secrets", told)
+	}
+	for _, n := range []string{"vault.json", "home/secrets", "home/codex/auth.json", "home/codex-homes/ab/auth.json", "home/handed"} {
 		if _, err := os.Stat(filepath.Join(dir, "buckets", ".trash", d.Entry, n)); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s is in the trash: %v", n, err)
 		}

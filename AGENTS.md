@@ -29,7 +29,7 @@ Layout:
 ```
 main.go                  CLI; every UI action is also a subcommand
 orch_cli.go, fleet_cli.go `fride orch …` / `fride fleet`, clients of the running server
-bucket_cli.go, bucket_new.go `fride bucket …`, clients of the running server; opening the buckets
+bucket_*.go              `fride bucket …`, clients of the running server; opening the buckets
 in_cli.go                `fride in …`: the inbox, a client of the running server
 serve_client.go          the HTTP client of the running server those commands share
 update_cli.go            `fride update`: install the latest GitHub release
@@ -50,6 +50,8 @@ internal/bucket          buckets: their settings and state on disk, the engine p
                          bucket, the places one can run in: here.go, sbx*.go
 internal/signin          buckets' git logins: signing in through gh / glab or with a token,
                          renewing; standin/ is a GitHub and a GitLab for tests
+internal/handed          in a bucket's engine: which secret goes to which task, and how
+                         (variables, files, agent logins, ssh-agent, docker, git tokens)
 internal/vault           buckets' secrets, encrypted on this computer, the key in the keychain
 internal/release         FrIDE's own binaries from a GitHub release, checked
 internal/companion       companion mode: pairing code and token, the signed webhook

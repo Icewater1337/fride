@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+
+	"github.com/Icewater1337/fride/internal/handed"
 )
 
 // Headless is one `claude -p` turn whose reply the CLI validates against a
@@ -61,7 +63,7 @@ func (h Headless) Run(ctx context.Context, input string, out any) (string, error
 	// supervised tasks, each with its recent turns and its screen, gets there.
 	cmd.Stdin = strings.NewReader(input)
 	// A clean top-level session, whose transcript is written: see CleanEnv.
-	cmd.Env = CleanEnv()
+	cmd.Env = handed.AddDir(CleanEnv(), h.Dir)
 	b, err := cmd.Output()
 
 	var res struct {

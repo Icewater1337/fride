@@ -10,6 +10,7 @@ import (
 
 	"github.com/Icewater1337/fride/internal/agent"
 	"github.com/Icewater1337/fride/internal/config"
+	"github.com/Icewater1337/fride/internal/handed"
 )
 
 // The finished document is a COMPOSITION, not a summary.
@@ -338,7 +339,7 @@ func Narrate(claudeBin, doc string) (string, error) {
 	cmd := exec.Command(claudeBin, "-p", "--tools", "", "--permission-mode", "dontAsk", "--no-session-persistence")
 	cmd.Dir = dir
 	cmd.Stdin = strings.NewReader(prompt)
-	cmd.Env = agent.CleanEnv()
+	cmd.Env = handed.Add(agent.CleanEnv(), "")
 	out, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("could not generate the narrative: %w", err)

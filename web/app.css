@@ -552,6 +552,9 @@ main { flex: 1; min-height: 0; display: flex; }
 .repo-search { width: 100%; }
 .repo-chosen { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
 .place-needs { color: var(--amber); }
+.secret-form { display: flex; flex-direction: column; gap: 10px; }
+.secret-form .field input, .secret-form .field select, .secret-form .field textarea { width: 100%; box-sizing: border-box; font-weight: 400; }
+.masked { -webkit-text-security: disc; font-family: var(--mono); font-size: 12px; }
 .check-line { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; margin: 5px 0; overflow-wrap: anywhere; }
 .check-line .i { width: 15px; height: 15px; flex: none; margin-top: 2px; color: var(--green); }
 .check-line.amber .i { color: var(--amber); }

@@ -260,6 +260,10 @@ func TestRevertCheckTellsTestsThatTestFromTestsThatDoNot(t *testing.T) {
 	if r := run("true"); r.State != "done" || r.Caught {
 		t.Errorf("a test that passes without the change caught nothing: %+v", r)
 	}
+	// The command gets what the task's other programs get.
+	if code, out, msg := revertRun(dir, base, nil, nil, `test "$KEY" = "a b" && test "$PWD" != ""`, []string{"KEY=a b"}); code != 0 || msg != "" {
+		t.Errorf("without the task's variables: %d %s %s", code, out, msg)
+	}
 	if wts := gitT(t, dir, "worktree", "list"); strings.Count(wts, "\n") != 0 {
 		t.Errorf("the scratch worktree was left behind:\n%s", wts)
 	}

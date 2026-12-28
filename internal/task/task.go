@@ -17,6 +17,7 @@ import (
 	"github.com/Icewater1337/fride/internal/agent"
 	"github.com/Icewater1337/fride/internal/config"
 	"github.com/Icewater1337/fride/internal/gitid"
+	"github.com/Icewater1337/fride/internal/handed"
 	"github.com/Icewater1337/fride/internal/journal"
 	"github.com/Icewater1337/fride/internal/quality"
 	"github.com/Icewater1337/fride/internal/review"
@@ -80,6 +81,11 @@ func Create(cfg *config.Config, st *store.Store, req Request) (*store.Task, []wo
 	if err != nil {
 		return nil, nil, err
 	}
+	var in []string
+	for _, r := range req.Repos {
+		in = append(in, r.Name)
+	}
+	env = handed.AddGit(env, in...)
 	// Two names can share a slug ("PROJ-42 search", "proj 42: search"), so
 	// the message names the task that has it. A store that cannot be read is
 	// an error, not "no such task": guessing wrong here is what used to wipe

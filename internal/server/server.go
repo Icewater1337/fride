@@ -567,7 +567,7 @@ func (s *Server) launchAgent(slug string, kind agent.Kind, title string, o agent
 	// A companion FrIDE's agents run with nobody watching their tabs.
 	o.Unattended = s.companion != nil
 	sess, err := s.terms.Start(slug, term.KindAgent, title, s.cfg.WorkspaceDir(slug),
-		s.cfg.AgentArgv(kind, o), s.taskGitEnv(slug))
+		s.cfg.AgentArgv(kind, o), s.taskEnv(slug))
 	if err != nil {
 		return nil, err
 	}
@@ -1230,7 +1230,7 @@ func (s *Server) handleTask(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			sess, err = s.terms.Start(slug, term.KindShell, "claude ⇄", s.cfg.WorkspaceDir(slug),
-				[]string{s.cfg.ClaudeBin, "attach", job}, s.taskGitEnv(slug))
+				[]string{s.cfg.ClaudeBin, "attach", job}, s.taskEnv(slug))
 		} else if req.Kind == term.KindAgent || req.Kind == "claude" {
 			resumeID := req.ResumeID
 			if resumeID != "" || req.Resume {
@@ -1276,7 +1276,7 @@ func (s *Server) handleTask(w http.ResponseWriter, r *http.Request) {
 			}
 			sess, err = s.startAgent(slug, resumeID)
 		} else {
-			sess, err = s.terms.Start(slug, term.KindShell, "shell", dir, []string{shell()}, s.taskGitEnv(slug))
+			sess, err = s.terms.Start(slug, term.KindShell, "shell", dir, []string{shell()}, s.taskEnv(slug))
 		}
 		if err != nil {
 			writeErr(w, 500, err)

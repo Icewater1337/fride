@@ -54,6 +54,7 @@ import (
 
 	"github.com/Icewater1337/fride/internal/agent"
 	"github.com/Icewater1337/fride/internal/config"
+	"github.com/Icewater1337/fride/internal/handed"
 	"github.com/Icewater1337/fride/internal/journal"
 	"github.com/Icewater1337/fride/internal/review"
 	"github.com/Icewater1337/fride/internal/store"
@@ -195,7 +196,7 @@ func Snapshot(cfg *config.Config, t *store.Task, from string) (*Manifest, error)
 		}
 		m.Repos = append(m.Repos, r)
 	}
-	root, err := rootFiles(m.Workspace, t.Repos)
+	root, err := rootFiles(m.Workspace, t.Repos, handed.Paths(cfg.StateDir))
 	if err != nil {
 		return nil, fmt.Errorf("listing the workspace's own files: %w", err)
 	}
@@ -217,8 +218,9 @@ const sidecarDir = ".fride"
 
 // rootFiles lists the regular files of the workspace outside the task's
 // repositories and its sidecar folder. Symlinks and other special files are
-// not carried, and so never deleted by Forget either.
-func rootFiles(ws string, repos []store.TaskRepo) ([]RootFile, error) {
+// not carried, and so never deleted by Forget either; nor are a bucket's
+// secrets.
+func rootFiles(ws string, repos []store.TaskRepo, secret map[string]bool) ([]RootFile, error) {
 	skip := map[string]bool{sidecarDir: true}
 	for _, r := range repos {
 		skip[r.Name] = true
@@ -238,7 +240,7 @@ func rootFiles(ws string, repos []store.TaskRepo) ([]RootFile, error) {
 			}
 			return nil
 		}
-		if !d.Type().IsRegular() {
+		if !d.Type().IsRegular() || secret[p] {
 			return nil
 		}
 		fi, err := d.Info()

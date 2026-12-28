@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,6 +33,7 @@ import (
 type flow struct {
 	*signin.Flow
 	since time.Time
+	from  string // the companion's identity it is, if any
 }
 
 // flowsLast is how long a sign-in waits to be used.
@@ -60,13 +62,17 @@ func (s *Server) loginViews(b bucket.Bucket) map[string]loginView {
 		v := loginView{Status: s.buckets.keep.Status(b.ID, id.ID)}
 		left := time.Until(v.Expires)
 		switch {
+		case id.SignIn == bucket.SignInCompanion && v.Refused:
+			v.Warning = id.Host + " refuses the login the companion gave. It has to give a new one, or sign in here."
+		case id.SignIn == bucket.SignInCompanion && !v.Set && v.Note == "":
+			v.Warning = "The companion gives no login for " + id.Host + " any more. Sign in here instead."
 		case v.Refused:
 			v.Warning = id.Host + " refuses this login. Sign in again."
 		case !v.Set && v.Note == "":
 			v.Warning = "Not signed in at " + id.Host + "."
 		case !v.Set:
 			v.Warning = v.Note
-		case v.Renews || v.Expires.IsZero():
+		case v.Renews || v.Expires.IsZero() || id.SignIn == bucket.SignInCompanion:
 		case left <= 0:
 			v.Warning = "The login for " + id.Host + " has run out. Sign in again."
 		case left < warnBefore:
@@ -91,21 +97,30 @@ func days(d time.Duration) string {
 func serverOf(id bucket.Identity) signin.Server { return signin.Server{Kind: id.Kind, Host: id.Host} }
 
 // prepare tells an engine that starts the tokens of its bucket's logins, each
-// good for a while.
+// good for a while, and its secrets. With an error h is not to be used, but it
+// says of each whether the bucket is to have it: one that cannot be read now
+// is not one that was taken away.
 func (s *Server) prepare(ctx context.Context, b bucket.Bucket, h *bucket.Hello) error {
 	h.Tokens = map[string]string{}
+	var errs []error
 	for _, id := range b.Git.Identities {
+		if _, err := s.companionLogin(b.ID, id); err != nil {
+			errs = append(errs, err)
+		}
 		l, _, err := s.buckets.keep.Fresh(ctx, b.ID, id.ID, serverOf(id))
 		switch {
 		case err == nil:
 			h.Tokens[id.ID] = l.Token
 		case !errors.Is(err, vault.ErrNone):
-			return err
+			errs = append(errs, err)
+			h.Tokens[id.ID] = "unreadable"
 		case id.SignIn != "":
 			h.Tokens[id.ID] = "" // its login is kept here, and there is none
 		}
 	}
-	return nil
+	secrets, err := s.secretsOf(b)
+	h.Secrets = secrets
+	return errors.Join(append(errs, err)...)
 }
 
 // checkLogins is how often a server is asked whether it still takes a login.
@@ -133,6 +148,9 @@ func (s *Server) freshLogins(e *bucket.Engine) {
 		if id.SignIn == "" {
 			continue
 		}
+		if id.SignIn == bucket.SignInCompanion {
+			s.followCompanion(b, id)
+		}
 		_, renewed, err := s.buckets.keep.Fresh(ctx, b.ID, id.ID, serverOf(id))
 		if err != nil {
 			continue // Status says it
@@ -149,6 +167,74 @@ func (s *Server) freshLogins(e *bucket.Engine) {
 			log.Printf("bucket %s: handing over a renewed login: %v", b.ID, err)
 		}
 	}
+}
+
+// companionLogin brings a login that is the companion's in line with what the
+// companion gives now, and reports whether that changed it. The bucket has a
+// copy of its own, so that nothing but this knows of the companion.
+func (s *Server) companionLogin(bucketID string, id bucket.Identity) (changed bool, err error) {
+	if id.SignIn != bucket.SignInCompanion {
+		return false, nil
+	}
+	var now signin.Login
+	if g, ok := s.companionIdentity(id.From); ok && serverOf(id) == serverOf(bucket.Identity{GitIdentity: g}) {
+		switch t, err := gitid.Token(s.cfg.StateDir, g.ID); {
+		case err == nil:
+			now.Token = t
+		case !errors.Is(err, os.ErrNotExist):
+			return false, fmt.Errorf("the companion's login %s: %w", g.ID, err)
+		}
+	}
+	old, err := s.buckets.keep.Login(bucketID, id.ID)
+	if err != nil && !errors.Is(err, vault.ErrNone) {
+		return false, err
+	}
+	if old.Token == now.Token {
+		return false, nil
+	}
+	now.Account = old.Account
+	return true, s.buckets.keep.Set(bucketID, id.ID, now)
+}
+
+// companionIdentity is a git identity the companion set. One of the user's own
+// with the same id hides it, and is never given to a bucket.
+func (s *Server) companionIdentity(id string) (settings.GitIdentity, bool) {
+	g, ok := s.cfg.Settings.GitIdentity(id)
+	g.Host = settings.HostKey(g.Host)
+	return g, ok && g.Managed
+}
+
+// followCompanion is companionLogin for a bucket that may be running.
+func (s *Server) followCompanion(b bucket.Bucket, id bucket.Identity) {
+	changed, err := s.companionLogin(b.ID, id)
+	if err != nil {
+		log.Printf("bucket %s: %v", b.ID, err)
+	}
+	if !changed {
+		return
+	}
+	if l, _ := s.buckets.keep.Login(b.ID, id.ID); l.Token != "" && b.Walled() {
+		return // it stays outside, where the next request takes the new one
+	}
+	if err := s.buckets.m.Apply(b.ID); err != nil {
+		log.Printf("bucket %s: handing over the companion's login: %v", b.ID, err)
+	}
+}
+
+// companionChanged passes on what the companion did to its identity id.
+func (s *Server) companionChanged(id string) {
+	if s.buckets == nil {
+		return
+	}
+	s.buckets.ending.Go(func() {
+		for _, b := range s.buckets.m.List() {
+			for _, g := range b.Git.Identities {
+				if g.From == id {
+					s.followCompanion(b.Bucket, g)
+				}
+			}
+		}
+	})
 }
 
 // ---------------------------------------------------------------- signing in
@@ -318,6 +404,8 @@ func (s *Server) startSignIn(w http.ResponseWriter, r *http.Request) {
 		Host     string `json:"host"`
 		Token    string `json:"token"`
 		ClientID string `json:"client_id"`
+		// Companion is the companion's git identity to use.
+		Companion string `json:"companion"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 32<<10)).Decode(&req); err != nil {
 		writeErr(w, 400, errors.New("not understood")) // the body holds a token
@@ -330,7 +418,9 @@ func (s *Server) startSignIn(w http.ResponseWriter, r *http.Request) {
 	at := signin.Server{Kind: req.Kind, Host: settings.HostKey(req.Host)}
 	var f *signin.Flow
 	var err error
-	if req.Token != "" {
+	if req.Companion != "" {
+		f, err = s.fromCompanion(r.Context(), at, req.Companion)
+	} else if req.Token != "" {
 		var tok string
 		if tok, err = gitid.CleanToken(req.Token); err == nil {
 			f, err = signin.WithToken(r.Context(), at, tok)
@@ -358,11 +448,37 @@ func (s *Server) startSignIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := hex.EncodeToString(b)
-	e := &flow{Flow: f, since: time.Now()}
+	e := &flow{Flow: f, since: time.Now(), from: req.Companion}
 	s.buckets.mu.Lock()
 	s.buckets.flows[id] = e
 	s.buckets.mu.Unlock()
 	writeJSON(w, 201, s.signinView(id, e))
+}
+
+// fromCompanion is a sign-in with what the companion gave for its identity id.
+func (s *Server) fromCompanion(ctx context.Context, at signin.Server, id string) (*signin.Flow, error) {
+	g, ok := s.companionIdentity(id)
+	if !ok || (at != signin.Server{Kind: g.Kind, Host: g.Host}) {
+		return nil, fmt.Errorf("the companion gives no login %q for %s", id, at.Host)
+	}
+	token, err := gitid.Token(s.cfg.StateDir, id)
+	if err != nil {
+		return nil, fmt.Errorf("the companion gives no login for %s now", at.Host)
+	}
+	a, err := at.Who(ctx, token, false)
+	if errors.Is(err, signin.ErrRefused) {
+		return nil, err
+	}
+	if a.Login == "" { // a login of an app is nobody's account
+		a.Login = g.Label
+	}
+	if a.Login == "" {
+		a.Login = g.ID
+	}
+	if g.Name != "" && g.Email != "" {
+		a.Name, a.Email = g.Name, g.Email
+	}
+	return signin.Handed(at, token, a), nil
 }
 
 // takeLogin is the login of a finished sign-in for the identity id, which
@@ -389,7 +505,10 @@ func (s *Server) takeLogin(from string, id *bucket.Identity) (l signin.Login, ba
 		defer s.buckets.mu.Unlock()
 		s.buckets.flows[from] = f
 	}
-	id.SignIn, id.ClientID = bucket.SignInToken, ""
+	id.SignIn, id.ClientID, id.From = bucket.SignInToken, "", ""
+	if f.from != "" {
+		id.SignIn, id.From = bucket.SignInCompanion, f.from
+	}
 	if l.OAuth {
 		id.SignIn, id.ClientID = bucket.SignInBrowser, l.ClientID
 	}

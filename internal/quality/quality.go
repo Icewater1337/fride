@@ -26,6 +26,7 @@ import (
 	"github.com/Icewater1337/fride/internal/atomicfile"
 	"github.com/Icewater1337/fride/internal/config"
 	"github.com/Icewater1337/fride/internal/gitid"
+	"github.com/Icewater1337/fride/internal/handed"
 	"github.com/Icewater1337/fride/internal/store"
 	"golang.org/x/sys/unix"
 )
@@ -533,6 +534,7 @@ func fetchBases(cfg *config.Config, changes []*Change, tasks []*store.Task) []st
 		if tg.identity != "" && cfg.Settings != nil {
 			env, _ = gitid.ForID(cfg.Settings, cfg.StateDir, tg.identity)
 		}
+		env = handed.AddGit(env, tg.repo)
 		ctx, cancel := context.WithTimeout(context.Background(), fetchTimeout)
 		_, err := gitEnv(ctx, repoDir(cfg, tg.repo), env, "fetch", "--quiet", tg.remote, tg.branch)
 		cancel()

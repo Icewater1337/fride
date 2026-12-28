@@ -10,6 +10,7 @@ import (
 	"github.com/Icewater1337/fride/internal/config"
 	"github.com/Icewater1337/fride/internal/forge"
 	"github.com/Icewater1337/fride/internal/gitid"
+	"github.com/Icewater1337/fride/internal/handed"
 	"github.com/Icewater1337/fride/internal/mergesafety"
 	"github.com/Icewater1337/fride/internal/store"
 )
@@ -33,6 +34,9 @@ func cmdMerge(cfg *config.Config, st *store.Store, args []string) {
 	t := resolveTask(cfg, st, args)
 	env, err := gitid.ForID(cfg.Settings, cfg.StateDir, t.GitIdentity)
 	check(err)
+	if handed.Has(t.Slug) {
+		env = nil // this process has it, with tokens of its own on top
+	}
 	ctx, stop := interruptible()
 	defer stop()
 	failed := false

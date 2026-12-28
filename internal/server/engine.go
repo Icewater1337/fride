@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ import (
 	"github.com/Icewater1337/fride/internal/bucket"
 	"github.com/Icewater1337/fride/internal/config"
 	"github.com/Icewater1337/fride/internal/gitid"
+	"github.com/Icewater1337/fride/internal/handed"
 	"github.com/Icewater1337/fride/internal/settings"
 	"github.com/Icewater1337/fride/internal/stack"
 	"github.com/Icewater1337/fride/internal/store"
@@ -45,10 +47,13 @@ type engineState struct {
 
 	mu     sync.Mutex
 	bucket bucket.Bucket
-	repos  string // the folder of the main checkouts
-	busy   map[int]string
-	clones map[string]*engineRepo // by folder name
-	deaf   int                    // rounds without a word from the front
+	// secrets without their values
+	secrets []bucket.Secret
+	repos   string // the folder of the main checkouts
+	busy    map[int]string
+	hand    *handed.Hand
+	clones  map[string]*engineRepo // by folder name
+	deaf    int                    // rounds without a word from the front
 }
 
 // deafTicks times deafRound is how long an engine waits for its front. The
@@ -109,6 +114,12 @@ func RunEngine(in io.Reader, out io.Writer, version string) error {
 	}
 	s := New(cfg, st, term.NewManager(), nil, 0)
 	s.engine = e
+	if e.hand, err = handed.New(stateDir, hello.Bucket.Walled(), s.handTasks); err != nil {
+		return fail(fmt.Errorf("the folder for the secrets: %w", err))
+	}
+	defer e.hand.Close()
+	handed.Use(e.hand)
+	_ = e.give(hello) // logged; what is still there was there before
 	stack.FleetBusy = s.slotTaken
 
 	own, err := s.bind(0)
@@ -261,7 +272,7 @@ func (e *engineState) settle(stateDir string, hello bucket.Hello) error {
 		return err
 	}
 	gitconfig := filepath.Join(stateDir, "gitconfig")
-	if err := atomicfile.Write(gitconfig, []byte(gitConfig(b)), 0o600); err != nil {
+	if err := atomicfile.Write(gitconfig, []byte(gitConfig(hello)), 0o600); err != nil {
 		return err
 	}
 	for k, v := range map[string]string{
@@ -273,23 +284,61 @@ func (e *engineState) settle(stateDir string, hello bucket.Hello) error {
 			return err
 		}
 	}
+	secrets := slices.Clone(hello.Secrets)
+	for i := range secrets {
+		secrets[i].Value = ""
+	}
 	e.mu.Lock()
-	e.bucket = b
+	e.bucket, e.secrets = b, secrets
 	e.mu.Unlock()
 	return nil
 }
 
+// give hands the bucket's secrets on. What cannot be is a problem to show and
+// no reason for the bucket not to run. The error is one that could not be taken
+// back.
+func (e *engineState) give(hello bucket.Hello) error {
+	err := e.hand.Set(hello.Bucket, hello.Secrets)
+	if err != nil {
+		log.Printf("secrets: %v", err)
+	}
+	for _, p := range e.hand.Problems() {
+		log.Printf("secrets: %s", p)
+	}
+	return err
+}
+
+// handTasks are this engine's tasks, for the scopes of the secrets.
+func (s *Server) handTasks() ([]handed.Task, error) {
+	tasks, err := s.st.List()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]handed.Task, 0, len(tasks))
+	for _, t := range tasks {
+		h := handed.Task{Slug: t.Slug, Created: t.Created, Dir: s.cfg.WorkspaceDir(t.Slug)}
+		for _, r := range t.Repos {
+			h.Repos = append(h.Repos, handed.Repo{Name: r.Name, Dir: s.cfg.RepoDir(t.Slug, r.Name)})
+		}
+		out = append(out, h)
+	}
+	return out, nil
+}
+
 // gitConfig is the bucket's global git configuration. The addresses with
 // git@ become https for the hosts it has to do with, since its logins are
-// tokens and your SSH keys stay outside.
-func gitConfig(b bucket.Bucket) string {
+// tokens and your SSH keys stay outside. Not where it has a key of its own.
+func gitConfig(hello bucket.Hello) string {
+	b := hello.Bucket
+	// A key for some tasks alone changes the addresses for those (handed).
+	all := slices.DeleteFunc(slices.Clone(hello.Secrets), func(s bucket.Secret) bool { return s.Rank() > 0 })
 	var out strings.Builder
 	out.WriteString("# Written by FrIDE from the bucket's settings at every start.\n")
 	fmt.Fprintf(&out, "[user]\n\tname = %s\n\temail = %s\n\tuseConfigOnly = true\n", gitQuote(b.Commit.Name), gitQuote(b.Commit.Email))
 	hosts := map[string]bool{}
 	add := func(h string) {
 		h = settings.HostKey(h)
-		if h == "" || hosts[h] {
+		if h == "" || hosts[h] || b.BySSH(all, h) {
 			return
 		}
 		hosts[h] = true
@@ -363,7 +412,7 @@ func (s *Server) handleEngineSync(w http.ResponseWriter, r *http.Request) {
 	e.mu.Lock()
 	e.deaf = 0
 	e.busy = req.Busy
-	info := engineInfo{Repos: []engineRepo{}}
+	info := engineInfo{Repos: []engineRepo{}, Problems: e.hand.Problems()}
 	for _, c := range e.clones {
 		info.Repos = append(info.Repos, *c)
 		info.Busy = info.Busy || c.State == cloning
@@ -421,7 +470,7 @@ func (s *Server) handleEngineBucket(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &hello) {
 		return
 	}
-	if err := s.engine.settle(s.cfg.StateDir, hello); err != nil {
+	if err := errors.Join(s.engine.settle(s.cfg.StateDir, hello), s.engine.give(hello)); err != nil {
 		writeErr(w, 500, err)
 		return
 	}
@@ -526,6 +575,14 @@ func (s *Server) clone(address, dest string) error {
 		return err
 	}
 	defer os.RemoveAll(tmp)
+	e := s.engine
+	e.mu.Lock()
+	name := filepath.Base(dest)
+	mine := slices.DeleteFunc(slices.Clone(e.secrets), func(s bucket.Secret) bool { return s.Rank() > 0 && s.Repo != name })
+	if h, ssh := gitid.RemoteHost(address); ssh && e.bucket.BySSH(mine, h) {
+		from = strings.TrimSpace(address)
+	}
+	e.mu.Unlock()
 	cmd := exec.Command("git", "clone", "--quiet", "--", from, filepath.Join(tmp, "repo"))
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	id := gitid.Match(s.cfg.Settings.GitIdentities(), from)
@@ -533,7 +590,7 @@ func (s *Server) clone(address, dest string) error {
 	if err != nil {
 		return err
 	}
-	cmd.Env = append(cmd.Env, env...)
+	cmd.Env = handed.AddGit(append(cmd.Env, env...), name)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("git clone: %s", lastLine(string(out), err))
 	}

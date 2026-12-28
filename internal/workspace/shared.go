@@ -15,6 +15,7 @@ import (
 
 	"github.com/Icewater1337/fride/internal/atomicfile"
 	"github.com/Icewater1337/fride/internal/config"
+	"github.com/Icewater1337/fride/internal/handed"
 	"golang.org/x/sys/unix"
 )
 
@@ -306,11 +307,15 @@ func mergeShared(cfg *config.Config, slug string) (changed, notes []string) {
 func shareOne(cfg *config.Config, repo config.Repo, line string, order []string, slug string) (changed bool, notes []string) {
 	key := repo.Name + "/" + line
 	perTask := perTaskKeys(cfg, repo.Name, line)
+	secret := handed.Paths(cfg.StateDir)
 	main, err := readKV(filepath.Join(repo.Main, line))
 	if err != nil {
 		return false, []string{fmt.Sprintf("%s: the main checkout's was not merged: %v", key, err)}
 	}
 	for _, ws := range order {
+		if secret[filepath.Join(cfg.RepoDir(ws, repo.Name), line)] {
+			continue // a secret of the bucket, for that task and not to be shared
+		}
 		f, err := readKV(filepath.Join(cfg.RepoDir(ws, repo.Name), line))
 		if err != nil {
 			notes = append(notes, fmt.Sprintf("%s in workspace %s was not merged: %v", key, ws, err))

@@ -109,6 +109,10 @@ backend's compose file.
 }
 ```
 
+A [bucket](BUCKETS.md) has a `config.json` of its own, which starts almost empty
+and can hold everything here but `git`. Buckets themselves are not set up in here but in
+`$FRIDE_HOME/buckets/<id>/bucket.json`, by the window or `fride bucket`.
+
 ## Top level
 
 | field | meaning |

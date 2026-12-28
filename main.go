@@ -33,6 +33,7 @@ import (
 	"github.com/Icewater1337/fride/internal/config"
 	"github.com/Icewater1337/fride/internal/doctor"
 	"github.com/Icewater1337/fride/internal/gitid"
+	"github.com/Icewater1337/fride/internal/handed"
 	"github.com/Icewater1337/fride/internal/journal"
 	"github.com/Icewater1337/fride/internal/review"
 	"github.com/Icewater1337/fride/internal/scan"
@@ -203,6 +204,9 @@ the stack. How the stack runs is described in config.json (see SETUP.md).
   bucket start|stop <bucket>            wake it, or put it to sleep
   bucket sign-in <bucket> [<login>]     sign in at its git server again;
                                         --add signs in at another one
+  bucket secret <bucket> [set|rm …]     what its agents need beside the git logins:
+                                        variables, files, agent logins, SSH keys;
+                                        --help lists the kinds
   bucket delete <bucket>                asks for its name; a copy stays 30 days
   bucket restore <deleted>              bring a deleted one back (bucket list names it)
                                         (all of them talk to a running fride serve)
@@ -1156,7 +1160,14 @@ func cmdStack(cfg *config.Config, st *store.Store, args []string) {
 		if ideList != "" {
 			viaIDE = strings.Split(ideList, ",")
 		}
-		s, err := stack.Up(cfg, t.Slug, stack.UpOptions{ViaIDE: viaIDE, Force: force})
+		s, err := &stack.Status{}, error(nil)
+		if handed.Others(t.Slug) {
+			// This terminal has another task's secrets. The bucket's engine
+			// starts the stack with its own.
+			err = serverCall("POST", "/api/tasks/"+t.Slug+"/stack/up", map[string]any{"viaIde": viaIDE, "force": force}, s, 10*time.Minute)
+		} else {
+			s, err = stack.Up(cfg, t.Slug, stack.UpOptions{ViaIDE: viaIDE, Force: force})
+		}
 		var noMem stack.ErrNoMemory
 		if errors.As(err, &noMem) {
 			check(fmt.Errorf("%w\nstart it anyway with --force", err))
@@ -1328,6 +1339,9 @@ func cmdInfra(cfg *config.Config, st *store.Store, args []string) {
 		}
 		w.Flush()
 	case "up":
+		if handed.Others(t.Slug) {
+			check(fmt.Errorf("this terminal has the secrets of something else in the bucket, and the containers of %s would get those; `fride stack up %s` starts them with its own", t.Slug, t.Slug))
+		}
 		res, warnings, err := stack.InfraUp(cfg, t.Slug)
 		check(err)
 		for _, r := range res {

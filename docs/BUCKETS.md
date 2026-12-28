@@ -28,6 +28,10 @@ last seen, marked *asleep*, and opening one starts the bucket. It goes back to
 sleep after half an hour in which no agent worked, no stack ran and nobody was
 at one of its tasks (`idle_stop_minutes`; 0 never).
 
+Every bucket has an orchestrator of its own. Three things know only the tasks of
+`default` so far: messages from outside ([INBOX.md](INBOX.md)), a
+[companion](COMPANION.md), and the other computers of a [fleet](FLEET.md).
+
 ## Making one
 
 The bucket menu at the top of the window has *New bucket*; `fride bucket new`
@@ -55,6 +59,71 @@ cancelling leaves nothing behind.
 More logins, each with a commit identity of its own, are added in the bucket's
 settings. [GIT.md](GIT.md#logins-of-buckets) says how they are kept and renewed.
 
+## Secrets
+
+What the agents of a bucket need beside its git logins goes under *Secrets* in
+its settings, or `fride bucket secret`. You type a value in, or give a file; from
+then on FrIDE shows its name and date and never the value.
+
+| Kind | What the agents get |
+|---|---|
+| `env` | an environment variable, in agents, terminals and stacks |
+| `file` | a file at a path of the workspace, or of the repository it is for. It is a link to a file in memory, and git does not see it. In a virtual machine also `~/…` |
+| `claude` | Claude Code's login: what `claude setup-token` prints, or an API key |
+| `codex` | Codex's login: an API key, or the `auth.json` that `codex login` writes |
+| `ssh` | a private SSH key without a passphrase, for one server. Agents can use it through an ssh-agent and not read it |
+| `registry` | a login at a container registry, for docker |
+| `git` | an access token for one repository or one task, which wins there over the bucket's login |
+
+Each is for the whole bucket, for the tasks with one repository, or for one
+task. Where there are several, the narrower one wins. **That decides who is
+handed a secret. It is not a wall**: tasks of one bucket share its environment,
+and an agent that looks for another task's can find it. What must not meet
+belongs into two buckets.
+
+A value is either **inside**, where agents use it and can read it, or
+**guarded**: the bucket has a placeholder, and the value is put into the
+headers of HTTPS requests to the servers you name, on their way out. A variable
+is guarded when you name servers for it (`--only-to`). Git tokens always are.
+Everything else is inside. Guarding needs a virtual machine.
+
+The hosts a secret is for are reachable for as long as it is there.
+
+FrIDE keeps the values encrypted on this computer, outside of the bucket, and
+hands them in at each start. In a virtual machine they are in memory only, and
+with `runs_in: here` also in the bucket's folder while it is awake.
+
+The exception is Codex, which renews its login and writes it down: that one stays
+on the bucket's disk while it sleeps. Make a login for the bucket alone, with
+`CODEX_HOME=<an empty folder> codex login`, or the renewal ends the one you use
+yourself.
+
+A new value of a file, an SSH key, a registry login or a git token reaches at
+once what runs and had the old one. All else comes with the next agent or
+terminal: variables, agent logins, and the first secret of a kind. The same goes
+for one you remove; what an agent has read, it knows. If something you remove cannot
+be taken back from a running bucket, FrIDE stops the bucket. Deleting it forgets
+all of them, and moving or exporting a task takes none along.
+
+Good to know:
+
+- A secret is text. Keep a file with other bytes, such as a `.p12`, as base64 and
+  turn it back where it is needed.
+- A file for the whole bucket whose path starts with the name of a repository
+  goes to the tasks that have it.
+- A file that is there already stays, and the bucket says that the secret was
+  not handed over. So it does where git would see the file, or where its folder
+  is a link. `docker build` does not follow links: use a build secret.
+- Some tools write a new file in place of the link. That one lies on the disk and
+  outlives the secret, and FrIDE never copies, shares or exports it.
+- With an SSH key for a git server and no login there, the bucket reaches it
+  over SSH: all tasks with a key for the whole bucket, else those it is for.
+  Otherwise addresses become HTTPS ones.
+- An API key makes Claude Code ask once per bucket whether to use it.
+- `gh` and `glab` know one token per server: the task's, else the bucket's login,
+  or the repository's where the task has that one alone. A login at a server
+  where the task has a repository is not replaced by a token for another server.
+
 ## Moving tasks out of `default`
 
 *Move to bucket…* on a task, or *Move tasks…* on the Buckets page for several.
@@ -77,8 +146,8 @@ Tasks do not move from one bucket to another, nor back to `default`.
 
 It asks for the bucket's name. The bucket stops and waits 30 days under
 *Deleted buckets*, with its tasks and its virtual machine, but without its
-logins: those FrIDE forgets at once and ends at the server where it can. After
-that, or with *Delete for good*, the machine is removed too.
+logins and secrets: those FrIDE forgets at once, and ends a login at its server
+where it can. After that, or with *Delete for good*, the machine is removed too.
 
 `default` cannot be deleted, only renamed.
 
@@ -99,7 +168,7 @@ ports and logins. From in there:
 - **Files.** No folder of this computer is mounted. Clones, workspaces and
   conversations are on the machine's own disk.
 - **Network.** Everything leaves through the sandbox's proxy, which lets
-  through the hosts of the bucket's logins and repositories, the ones you name
+  through the hosts of the bucket's logins, secrets and repositories, the ones you name
   in `network`, and those every bucket gets: the services of Claude and OpenAI,
   and the registries of Go, npm, PyPI and Docker Hub. No port of this computer
   is among them: not the front's, not another bucket's, not your database's.
@@ -157,7 +226,7 @@ buckets/<id>/bucket.json     the settings
 buckets/<id>/state.json      whether it is awake
 buckets/<id>/board.json      its tasks as last seen, shown while it sleeps
 buckets/<id>/engine.log
-buckets/<id>/vault.json      its logins' tokens, encrypted; the key is in the keychain
+buckets/<id>/vault.json      its logins and secrets, encrypted; the key is in the keychain
 buckets/.engine/             FrIDE for the virtual machines
 buckets/.trash/              deleted buckets
 buckets/<id>/home/           the engine's own FRIDE_HOME       (runs_in "here")
@@ -181,6 +250,10 @@ buckets/<id>/workspaces/     its tasks                         (runs_in "here")
 }
 ```
 
+Its stacks, profiles and everything else [CONFIG.md](CONFIG.md) describes are in
+a `config.json` of its own, in the engine's `$FRIDE_HOME`; an agent of the bucket
+can write it for you. Only `git` is not: that is what is set here.
+
 `commit` is who the bucket's commits are by. It is required, and there is no
 fallback: never this computer's git settings, never another bucket's.
 
@@ -200,6 +273,7 @@ They talk to the running `fride serve`.
 | `fride bucket new [<name>]` | make one; `--help` lists the flags that answer its questions beforehand |
 | `fride bucket start`, `stop <bucket>` | wake it, put it to sleep |
 | `fride bucket sign-in <bucket> [<login>]` | sign in again; with `--add` at another server |
+| `fride bucket secret <bucket> [set\|rm …]` | list its secrets, set or remove one; `--help` lists the kinds |
 | `fride bucket delete <bucket>`, `restore <deleted>` | |
 | `fride task new --bucket <bucket> <name> [<repo>…]` | a task in it |
 | `fride task move <task> @<bucket> [--conversation] [--add-repos]` | |
@@ -219,12 +293,15 @@ or `@<id>` for a bucket. It goes wherever the API takes a computer:
 | `POST /api/buckets/<id>/start`, `/stop` | wake it, put it to sleep; `start?new=1` makes a new machine for one whose own is gone |
 | `PUT`, `DELETE /api/buckets/<id>/logins/<login>` | take over a sign-in (`{"signin", "identity"}`), remove the login |
 | `POST …/logins/<login>/check`, `GET …/repos`, `POST …/try` | does the server take it, what does it see, may it push (`{"repo"}`) |
+| `GET /api/buckets/<id>/secrets` | its secrets, without their values |
+| `PUT …/secrets` | set one: `{"kind", "name", "value"}`, with `repo` or `task`, `user`, `hosts` (guarded) |
+| `DELETE …/secrets?kind=&name=&repo=&task=` | remove one |
 | `GET /api/deleted-buckets`, `POST …/<entry>/restore`, `DELETE …/<entry>` | the trash |
 | `GET /api/places` | where a bucket can run here, and what is missing for it |
-| `POST /api/signin` | start a sign-in: `{"kind", "host"}`, with `token` for an access token |
+| `POST /api/signin` | start a sign-in: `{"kind", "host"}`, with `token` for an access token or `companion` for one of the companion's git identities |
 | `GET`, `DELETE /api/signin/<id>` | where it stands (`state`, `code`, `url`, `account`), cancel it |
 | `POST /api/tasks/<task>/move` | `{"to": "@work", "check": true}` says what a move would do; without `check` it moves |
 
-No answer holds a token.
+No answer holds a token or a secret.
 
 A request to a bucket that sleeps is answered 409 and does not wake it.

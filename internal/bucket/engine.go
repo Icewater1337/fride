@@ -39,6 +39,9 @@ type Hello struct {
 	// was taken away; an identity that is not named here keeps what it has,
 	// which may be one set inside the bucket.
 	Tokens map[string]string `json:"tokens,omitempty"`
+	// Secrets are the bucket's others, all of them. A guarded one has its
+	// placeholder for a value.
+	Secrets []Secret `json:"secrets,omitempty"`
 }
 
 // Greeting is the engine's answer, one line of JSON on its standard output.

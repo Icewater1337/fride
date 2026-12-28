@@ -72,9 +72,11 @@ func (p Person) String() string { return p.Name + " <" + p.Email + ">" }
 // token is got.
 type Identity struct {
 	settings.GitIdentity
-	// SignIn is "browser" (signed in with GitHub or GitLab, whose tool holds
-	// the login) or "token" (an access token typed in). Neither is in here.
+	// SignIn is "browser" (signed in with GitHub or GitLab), "token" (an
+	// access token typed in) or "companion" (its identity From, handed over
+	// and renewed by it). The login itself is never in here.
 	SignIn string `json:"sign_in,omitempty"`
+	From   string `json:"from,omitempty"`
 	// ClientID is the application a browser sign-in at a GitLab server of
 	// your own used, which renewing the login needs again.
 	ClientID string `json:"client_id,omitempty"`
@@ -82,8 +84,9 @@ type Identity struct {
 
 // The ways to sign in.
 const (
-	SignInBrowser = "browser"
-	SignInToken   = "token"
+	SignInBrowser   = "browser"
+	SignInToken     = "token"
+	SignInCompanion = "companion"
 )
 
 // Git is a bucket's git logins.
@@ -261,9 +264,12 @@ func (g Git) validate() error {
 			return fmt.Errorf("%s: %s needs a commit name and email", where, id.ID)
 		}
 		switch id.SignIn {
-		case "", SignInToken, SignInBrowser:
+		case "", SignInToken, SignInBrowser, SignInCompanion:
 		default:
-			return fmt.Errorf("%s: sign_in %q: %s or %s", where, id.SignIn, SignInBrowser, SignInToken)
+			return fmt.Errorf("%s: sign_in %q: %s, %s or %s", where, id.SignIn, SignInBrowser, SignInToken, SignInCompanion)
+		}
+		if (id.SignIn == SignInCompanion) != (id.From != "") || id.From != "" && !settings.ValidGitID(id.From) {
+			return fmt.Errorf("%s: from names the companion's git identity, with sign_in %q and only then", where, SignInCompanion)
 		}
 		if strings.ContainsFunc(id.ClientID, func(r rune) bool { return r <= ' ' || r > '~' }) || len(id.ClientID) > 200 {
 			return fmt.Errorf("%s: client_id is not an application ID", where)

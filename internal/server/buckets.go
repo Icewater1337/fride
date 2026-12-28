@@ -220,6 +220,8 @@ type engineInfo struct {
 	Busy    bool          `json:"busy"`    // something else is under way: cloning, a supervising orchestrator
 	Slots   []stack.Entry `json:"slots"`
 	Repos   []engineRepo  `json:"repos"`
+	// Problems are secrets the engine could not hand on, and why.
+	Problems []string `json:"problems,omitempty"`
 }
 
 // engineRepo is a repository of a bucket and how far its clone is.
@@ -255,6 +257,14 @@ func (s *Server) syncEngine(ctx context.Context, e *bucket.Engine) error {
 	if len(info.Repos) > maxRepos {
 		info.Repos = info.Repos[:maxRepos]
 	}
+	if len(info.Problems) > maxProblems {
+		info.Problems = info.Problems[:maxProblems]
+	}
+	for i, p := range info.Problems {
+		if r := []rune(p); len(r) > 500 {
+			info.Problems[i] = string(r[:500]) + "…"
+		}
+	}
 	b := s.buckets
 	b.mu.Lock()
 	v := b.viewLocked(e.Bucket)
@@ -275,6 +285,9 @@ func btoi(b bool) int {
 
 // maxRepos is how many repositories of a bucket are listed.
 const maxRepos = 200
+
+// maxProblems is how many of its problems are.
+const maxProblems = 50
 
 // addBucketSlots adds to m the slots that the awake buckets except one hold.
 //
@@ -603,6 +616,8 @@ type bucketView struct {
 	Label string `json:"label"`
 	// Logins is how its git logins stand, by identity id.
 	Logins map[string]loginView `json:"logins,omitempty"`
+	// Secrets is how many others it has.
+	Secrets int `json:"secrets,omitempty"`
 }
 
 func (s *Server) bucketView(v bucket.View) bucketView {
@@ -614,6 +629,11 @@ func (s *Server) bucketView(v bucket.View) bucketView {
 		return out
 	}
 	out.Logins = s.loginViews(v.Bucket)
+	if l, err := s.secretInfos(v.ID); err != nil {
+		out.Error = cmp.Or(out.Error, err.Error())
+	} else {
+		out.Secrets = len(l)
+	}
 	s.buckets.mu.Lock()
 	defer s.buckets.mu.Unlock()
 	k := s.buckets.viewLocked(v.ID)
@@ -644,6 +664,10 @@ func (s *Server) handleBuckets(w http.ResponseWriter, r *http.Request) {
 	id, action, _ := strings.Cut(rest, "/")
 	if what, ok := strings.CutPrefix(action, "logins/"); ok {
 		s.handleLogins(w, r, id, what)
+		return
+	}
+	if action == "secrets" {
+		s.handleSecrets(w, r, id)
 		return
 	}
 	if id == "" {
