@@ -57,8 +57,9 @@ function panelDoc(id, html) {
 }
 
 // mountPanel draws a panel into host: a frame, and above it a bar that shows
-// the panel's error, if it throws, with a way to tell the orchestrator.
-function mountPanel(host, id, html, cls) {
+// the panel's error, if it throws, with a way to tell the orchestrator. node is
+// the address of the bucket it lives in, '' for this FrIDE's own.
+function mountPanel(host, id, html, cls, node = '') {
   const errorHost = el('div', 'panel-err hidden');
   const frame = el('iframe', cls || 'panel-frame');
   frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox');
@@ -68,7 +69,7 @@ function mountPanel(host, id, html, cls) {
   host.appendChild(frame);
   // Not keyed by contentWindow: host may not be in the document yet (an
   // orchestrator message row is built first, attached after), and then it is null.
-  panelsUI.frames.push({ panel: id, frame, errorHost });
+  panelsUI.frames.push({ panel: id, node, frame, errorHost });
   return frame;
 }
 
@@ -94,7 +95,7 @@ function showPanelError(f, msg) {
   tell.addEventListener('click', async () => {
     tell.disabled = true;
     try {
-      await api.post('/api/orchestrator/ui-event', {
+      await api.post(inBucket('/api/orchestrator/ui-event', f.node), {
         panel: f.panel, text: 'The panel failed with this error; please fix it.', data: { error: msg },
       });
       toast('Sent to the orchestrator.', 'ok');
@@ -114,7 +115,11 @@ function riskyPanelCall(method, path) {
   return method === 'DELETE' || /\/(terminals|move|restore|reset|stack\/down|trash|run)(\/|$)/.test(path);
 }
 
-async function panelFetch(panel, method, path, body) {
+//
+// A bucket's panel says /api/… as every other does, and means its bucket: its
+// calls go to /api/node/@<bucket>/…, and the server refuses it any other.
+async function panelFetch(f, method, path, body, poll) {
+  const panel = f.panel;
   method = String(method || 'GET').toUpperCase();
   path = String(path || '');
   // Only this server's API: a panel that wants the wider web has no use for
@@ -130,7 +135,9 @@ async function panelFetch(panel, method, path, body) {
       ok: 'Allow', danger: true });
     if (!ok) throw new Error('the user declined ' + method + ' ' + path);
   }
-  const init = { method, headers: { 'X-Fride-Panel': panel } };
+  const init = { method, headers: { 'X-Fride-Panel': f.node ? f.node + '/' + panel : panel } };
+  if (poll) init.headers['X-Fride-Poll'] = '1';
+  path = inBucket(path, f.node);
   if (body !== undefined && method !== 'GET') {
     init.headers['Content-Type'] = 'application/json';
     init.body = JSON.stringify(body);
@@ -154,57 +161,66 @@ window.addEventListener('message', async e => {
   const inline = f.panel.startsWith('inline-');
   try {
     switch (m.op) {
-      case 'api': reply(true, await panelFetch(f.panel, m.method, m.path, m.body)); break;
+      case 'api': reply(true, await panelFetch(f, m.method, m.path, m.body)); break;
       case 'ask':
-        reply(true, await panelFetch(f.panel, 'POST', '/api/orchestrator/ui-event',
+        reply(true, await panelFetch(f, 'POST', '/api/orchestrator/ui-event',
           { panel: f.panel, text: m.text, data: m.data === undefined ? null : m.data }));
         break;
       case 'state.get':
         if (inline) throw new Error('an inline widget has no state');
-        reply(true, await panelFetch(f.panel, 'GET', `/api/panels/${f.panel}/state`));
+        reply(true, await panelFetch(f, 'GET', `/api/panels/${f.panel}/state`));
         break;
       case 'state.set':
         if (inline) throw new Error('an inline widget has no state');
-        reply(true, await panelFetch(f.panel, 'PUT', `/api/panels/${f.panel}/state`, m.value));
+        reply(true, await panelFetch(f, 'PUT', `/api/panels/${f.panel}/state`, m.value));
         break;
       case 'subscribe': {
         const path = PANEL_TOPICS[m.topic] || m.topic;
         if (!String(path).startsWith('/api/')) throw new Error('unknown topic ' + m.topic);
         // The first read is the panel's own, so the audit log shows who
         // follows what; the shared poll after it is not repeated there.
-        const data = await panelFetch(f.panel, 'GET', path);
-        panelsUI.subs.set(f.panel + '|' + m.sub, { win: e.source, f, topic: path, sub: m.sub });
-        panelsUI.last.set(path, JSON.stringify(data));
+        const data = await panelFetch(f, 'GET', path);
+        panelsUI.subs.set(subKey(f, m.sub), { win: e.source, f, topic: path, sub: m.sub });
+        panelsUI.last.set(f.node + path, JSON.stringify(data));
         e.source.postMessage({ fride: 1, event: 'topic', sub: m.sub, data }, '*');
         pollTopics();
         break;
       }
-      case 'unsubscribe': panelsUI.subs.delete(f.panel + '|' + m.sub); break;
+      case 'unsubscribe': panelsUI.subs.delete(subKey(f, m.sub)); break;
       case 'error':
         showPanelError(f, m.error);
-        if (!inline) api.post(`/api/panels/${f.panel}/error`, { error: m.error }).catch(() => {});
+        if (!inline) api.post(inBucket(`/api/panels/${f.panel}/error`, f.node), { error: m.error }).catch(() => {});
         break;
     }
   } catch (err) { if (m.id) reply(false, err.message); }
 });
 
+// inBucket is a path of the API at the bucket with the address node.
+function inBucket(path, node) {
+  return node ? '/api/node/' + encodeURIComponent(node) + path.slice('/api'.length) : path;
+}
+
+function subKey(f, sub) { return f.node + '/' + f.panel + '|' + sub; }
+
 // pollTopics fetches every subscribed topic and sends what changed. One fetch
-// per topic however many panels follow it, and only when one is started.
+// per topic and bucket however many panels follow it, and only when one is
+// started. It is made as one of them, so that it answers no more than they may
+// see.
 async function pollTopics(start) {
   if (start === undefined) {
     if (!panelsUI.poll && panelsUI.subs.size) panelsUI.poll = setInterval(() => pollTopics(true), 2500);
     return;
   }
   if (!panelsUI.subs.size) { clearInterval(panelsUI.poll); panelsUI.poll = null; panelsUI.last.clear(); return; }
-  const topics = new Set([...panelsUI.subs.values()].map(s => s.topic));
-  for (const t of topics) {
+  const topics = new Map([...panelsUI.subs.values()].map(s => [s.f.node + s.topic, s]));
+  for (const [t, one] of topics) {
     let text;
-    try { text = JSON.stringify(await api.get(t)); } catch { continue; }
+    try { text = JSON.stringify(await panelFetch(one.f, 'GET', one.topic, undefined, true)); } catch { continue; }
     if (panelsUI.last.get(t) === text) continue;
     panelsUI.last.set(t, text);
     const data = JSON.parse(text);
     for (const s of panelsUI.subs.values()) {
-      if (s.topic === t) s.win.postMessage({ fride: 1, event: 'topic', sub: s.sub, data }, '*');
+      if (s.f.node + s.topic === t) s.win.postMessage({ fride: 1, event: 'topic', sub: s.sub, data }, '*');
     }
   }
 }

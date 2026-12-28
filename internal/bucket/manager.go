@@ -371,6 +371,27 @@ func (m *Manager) start(id string) (e *Engine, err error) {
 	return e, nil
 }
 
+// Hello is what a running engine is told when its bucket's settings or logins
+// have changed. What guards the bucket outside is brought up to them first.
+func (m *Manager) Hello(ctx context.Context, id string) (Hello, error) {
+	b, err := m.Get(id)
+	if err != nil {
+		return Hello{}, err
+	}
+	place := m.places[b.RunsIn]
+	if place == nil {
+		return Hello{}, fmt.Errorf("this FrIDE cannot run a bucket in %q", b.RunsIn)
+	}
+	h := Hello{Bucket: b}
+	if m.Prepare != nil {
+		if err := m.Prepare(ctx, b, &h); err != nil {
+			return h, err
+		}
+	}
+	st := loadState(m.stateDir, id)
+	return place.Ready(ctx, Launch{Bucket: b, Files: m.Files(id), State: &st, Hello: h})
+}
+
 // watch notices an engine that ends by itself.
 func (m *Manager) watch(s *slot, e *Engine, out io.Closer) {
 	<-e.Done

@@ -51,7 +51,11 @@ type State struct {
 	// again with the front.
 	Awake bool `json:"awake,omitempty"`
 	// Sandbox is the name of its virtual machine, made once and kept.
-	Sandbox string    `json:"sandbox,omitempty"`
+	Sandbox string `json:"sandbox,omitempty"`
+	// Made is set once that machine was ready for the first time. From then on
+	// it holds the bucket's work, so when it is not there it is lost, and not
+	// quietly made anew.
+	Made    bool      `json:"made,omitempty"`
 	Started time.Time `json:"started,omitzero"`
 }
 

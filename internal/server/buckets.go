@@ -692,7 +692,7 @@ func (s *Server) changeBucket(w http.ResponseWriter, r *http.Request, b bucket.B
 		return
 	}
 	if e := s.buckets.m.Engine(id); e != nil {
-		if err := s.tellEngine(r.Context(), b, e); err != nil {
+		if err := s.tellEngine(r.Context(), e); err != nil {
 			writeErr(w, 502, fmt.Errorf("saved, but the running bucket did not take it: %w", err))
 			return
 		}
@@ -728,12 +728,11 @@ func patched(b bucket.Bucket, patch io.Reader) (bucket.Bucket, error) {
 }
 
 // tellEngine gives a running engine its bucket's settings and logins anew.
-func (s *Server) tellEngine(ctx context.Context, b bucket.Bucket, e *bucket.Engine) error {
-	hello := bucket.Hello{Bucket: b}
-	if p := s.buckets.m.Prepare; p != nil {
-		if err := p(ctx, b, &hello); err != nil {
-			return err
-		}
+func (s *Server) tellEngine(ctx context.Context, e *bucket.Engine) error {
+	hello, err := s.buckets.m.Hello(ctx, e.Bucket)
+	if err != nil {
+		return err
 	}
-	return s.buckets.remote(e).call("POST", "/engine/bucket", hello, nil)
+	r := s.buckets.remote(e)
+	return r.callCtx(ctx, r.client, "POST", "/engine/bucket", hello, nil)
 }

@@ -32,9 +32,64 @@ at one of its tasks (`idle_stop_minutes`; 0 never).
 
 | `runs_in` | |
 |---|---|
+| `sbx` | A virtual machine of [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/), one per bucket. This is the wall, described below. |
 | `here` | A process on this computer. **No wall**: an agent in it can read your files and those of other buckets, as every agent in `default` can. For trying buckets out and for tests; it is never chosen for you, and FrIDE marks it *not isolated*. |
 
 `default` has no wall either.
+
+### The sandbox
+
+All workspaces of the bucket are in the same machine and share its files,
+ports and logins. From in there:
+
+- **Files.** No folder of this computer is mounted. Clones, workspaces and
+  conversations are on the machine's own disk.
+- **Network.** Everything leaves through the sandbox's proxy, which lets
+  through the hosts of the bucket's logins and repositories, the ones you name
+  in `network`, and those every bucket gets: the services of Claude and OpenAI,
+  and the registries of Go, npm, PyPI and Docker Hub. No port of this computer
+  is among them: not the front's, not another bucket's, not your database's.
+  Nor can one be named in `network`.
+- **Git logins.** The token stays outside. In the bucket there is a
+  placeholder, and the proxy puts the token into requests to that login's
+  server. An agent can use the login, for as long as it runs there, but cannot
+  copy the token.
+- **The front.** It reaches the engine through one port on 127.0.0.1, with its
+  key. There is no way back.
+
+What it does not do: an agent may send what it can read to a host the bucket
+may reach. Keep `network` short, and give a login no more rights than it needs.
+
+FrIDE checks the following before each start, and says which command mends what
+is missing. They are settings for all your sandboxes, so it never changes them
+itself:
+
+| | |
+|---|---|
+| Docker Sandboxes 0.50 or newer, running, signed in to Docker | `brew install docker/tap/sbx`, `sbx daemon start`, `sbx login` |
+| The rule for all sandboxes denies everything | `sbx policy init deny-all` |
+| Sandboxes do not get your SSH keys, browser or clipboard | `sbx settings set ssh.agentForwardingEnabled false`, the same for `browser.enabled` and `clipboard.imagePaste` |
+| No MCP server is registered: every sandbox could use it, whatever its rules say | `sbx mcp ls` |
+
+Logins that Docker Sandboxes holds for *all* sandboxes (`sbx secret ls -g`)
+would be added to a bucket's requests too. The bucket then does not reach
+that host, and does not start if it is one of its own.
+
+**`sbx rm` and `sbx prune` delete a bucket's work.** `prune` removes every
+sandbox that is not running, and a sleeping bucket's is not. Its name starts
+with `fride-bucket-`. FrIDE does not quietly make a new one: it says that the
+machine is gone.
+
+A machine takes memory as it needs it, up to `memory_mb` (8192 unless set), and
+starts only when 2 GB are free. The limit is set when the machine is made.
+
+FrIDE itself runs in there as a Linux program of the same version. A release
+fetches it once from its own release and checks it against `SHA256SUMS`. If you
+build FrIDE yourself, build that one too, beside the binary; the error says how.
+
+### Panels
+
+A [panel](PANELS.md) of one bucket reaches that bucket and no other.
 
 ## Files
 
@@ -45,6 +100,8 @@ buckets/<id>/bucket.json     the settings
 buckets/<id>/state.json      whether it is awake
 buckets/<id>/board.json      its tasks as last seen, shown while it sleeps
 buckets/<id>/engine.log
+buckets/<id>/vault.json      its logins' tokens, encrypted; the key is in the keychain
+buckets/.engine/             FrIDE for the virtual machines
 buckets/<id>/home/           the engine's own FRIDE_HOME       (runs_in "here")
 buckets/<id>/repos/          its clones                        (runs_in "here")
 buckets/<id>/workspaces/     its tasks                         (runs_in "here")
@@ -57,15 +114,20 @@ buckets/<id>/workspaces/     its tasks                         (runs_in "here")
   "id": "work",
   "title": "Work",
   "color": "blue",
-  "runs_in": "here",
+  "runs_in": "sbx",
   "repos": ["https://git.example.com/shop/backend.git"],
   "commit": { "name": "Jane Doe", "email": "jane@work.example.com" },
+  "network": ["*.example.com", "files.example.org:8443"],
+  "memory_mb": 8192,
   "idle_stop_minutes": 30
 }
 ```
 
 `commit` is who the bucket's commits are by. It is required, and there is no
 fallback: never this computer's git settings, never another bucket's.
+
+On Linux without a keychain the key is the file `buckets/.key`, readable by you
+alone.
 
 An older FrIDE ignores the folder and starts as before.
 

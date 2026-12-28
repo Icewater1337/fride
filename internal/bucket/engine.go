@@ -54,6 +54,11 @@ type Place interface {
 	// Check says what is missing on this computer for a bucket to run in
 	// this place, nil when nothing is.
 	Check(ctx context.Context) error
+	// Ready brings what guards the bucket outside its engine up to its
+	// settings: network rules, logins. It returns the hello as the engine may
+	// see it. Start does this itself; it is called on its own when settings
+	// change while the engine runs.
+	Ready(ctx context.Context, o Launch) (Hello, error)
 	// Start runs a bucket's engine and returns once the engine has answered.
 	// What the engine prints goes to log.
 	Start(ctx context.Context, o Launch) (*Process, error)

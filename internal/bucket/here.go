@@ -24,6 +24,13 @@ func (HerePlace) Check(context.Context) error { return nil }
 // Remove has nothing to do: everything is in the bucket's folder.
 func (HerePlace) Remove(context.Context, Launch) error { return nil }
 
+// Ready has nothing to guard: the engine gets the tokens themselves.
+func (HerePlace) Ready(_ context.Context, o Launch) (Hello, error) {
+	h := o.Hello
+	h.Listen, h.Repos, h.Workspaces = "127.0.0.1:0", o.Files.Repos(), o.Files.Workspaces()
+	return h, nil
+}
+
 // Start runs the engine as a child of this process.
 func (h HerePlace) Start(ctx context.Context, o Launch) (*Process, error) {
 	exe := h.Exe
@@ -39,8 +46,10 @@ func (h HerePlace) Start(ctx context.Context, o Launch) (*Process, error) {
 			return nil, err
 		}
 	}
-	hello := o.Hello
-	hello.Listen, hello.Repos, hello.Workspaces = "127.0.0.1:0", f.Repos(), f.Workspaces()
+	hello, err := h.Ready(ctx, o)
+	if err != nil {
+		return nil, err
+	}
 	cmd := exec.Command(exe, "serve", "--engine")
 	cmd.Dir = f.Root
 	cmd.Env = hereEnv(f)

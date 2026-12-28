@@ -258,6 +258,9 @@ func main() {
 	case "git":
 		cmdGit(cfg, os.Args[2:])
 		return
+	case "bucket":
+		cmdBucket(cfg, os.Args[2:])
+		return
 	}
 	requireConfig(cfg, os.Args[1])
 	st, err := store.New(cfg.StateDir, cfg.WorkspaceRoot)
@@ -442,7 +445,7 @@ func cmdServe(cfg *config.Config, st *store.Store, args []string) {
 	srv := server.New(cfg, st, term.NewManager(), sub, port)
 	// In every mode: a bucket is reached over a connection of its own, not
 	// over the fleet's. Without them FrIDE is what it was before.
-	if m, err := bucket.Open(cfg.StateDir, map[string]bucket.Place{bucket.Here: bucket.HerePlace{}}); err != nil {
+	if m, _, err := openBuckets(cfg); err != nil {
 		fmt.Printf("note: no buckets — %v\n", err)
 	} else {
 		srv.EnableBuckets(m)

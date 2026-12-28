@@ -93,6 +93,9 @@ hostile panel:
   asks before a panel's call that deletes (any `DELETE`), moves, restores,
   resets, stops a stack, touches the trash, drives a terminal or runs a
   command (showing the command).
+- **One bucket.** A panel reaches the [bucket](BUCKETS.md) its orchestrator
+  belongs to. The server refuses it the others (403) and leaves their tasks out
+  of what it answers. `/api/…` in a bucket's panel means that bucket.
 - **Only the API.** `fride.api` refuses paths outside `/api/`. Terminal
   streams (`/ws/term`) are not bridged; `fride.run` is the way to a shell.
 - **Prompt injection.** A panel is code a model wrote, and the model reads
