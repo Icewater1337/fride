@@ -120,6 +120,10 @@ async function panelFetch(panel, method, path, body) {
   // Only this server's API: a panel that wants the wider web has no use for
   // FrIDE's page to fetch it.
   if (!path.startsWith('/api/')) throw new Error('fride.api: path must start with /api/');
+  // The browser resolves "..", so what is checked here has to be where it leads.
+  if (/[\\\x00-\x1f]/.test(path) || /\/(\.|%2e){1,2}(\/|$)/i.test(path.split(/[?#]/)[0])) {
+    throw new Error('fride.api: the path leads elsewhere');
+  }
   if (panelsUI.confirmRisky && riskyPanelCall(method, path)) {
     const ok = await ask({ title: `Panel “${panel}” wants to ${method} ${path}`,
       body: path === '/api/run' ? `It runs: ${body && body.cmd}` : 'This call can delete or change running work. Allow it?',

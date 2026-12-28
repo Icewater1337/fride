@@ -28,5 +28,14 @@ jobs:
         run: command -v lsof || (sudo apt-get update && sudo apt-get install -y lsof)
       - run: go vet ./...
       - run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+      # The switch test (switch_e2e_test.go) starts this version on a folder
+      # that the last release made, and the last release on it again.
+      - name: the last release
+        run: |
+          file="fride_$(go env GOOS)_$(go env GOARCH)"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/fride-last" "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/$file"
+          chmod +x "$RUNNER_TEMP/fride-last"
+          "$RUNNER_TEMP/fride-last" version
+          echo "FRIDE_LAST_RELEASE=$RUNNER_TEMP/fride-last" >> "$GITHUB_ENV"
       - run: go test ./...
       - run: go build -o fride . && ./fride version

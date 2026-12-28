@@ -1005,3 +1005,11 @@ func short(id string) string {
 	}
 	return id
 }
+
+// Busy reports whether there is something it still has to do by itself: a turn
+// or a message under way, or tasks it supervises.
+func (o *Orchestrator) Busy() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.thinking || len(o.st.Queue) > 0 || (o.st.Mode == ModeOrchestrate && len(o.st.Watching) > 0)
+}

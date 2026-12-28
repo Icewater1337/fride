@@ -96,6 +96,33 @@ type managedGit struct {
 	Identities []GitIdentity `json:"identities"`
 }
 
+// BucketGitFile is where a bucket's engine keeps the identities its front
+// gave it (docs/BUCKETS.md). They are the bucket's settings, so they come
+// before what config.json says inside the bucket.
+const BucketGitFile = "git-identities.bucket.json"
+
+// LoadBucketGit reads the identities the front gave; nil when this FrIDE is
+// not a bucket's engine.
+func LoadBucketGit(stateDir string) (*Git, error) {
+	b, err := os.ReadFile(filepath.Join(stateDir, BucketGitFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var g Git
+	if err := json.Unmarshal(b, &g); err != nil {
+		return nil, fmt.Errorf("%s: %w", BucketGitFile, err)
+	}
+	return &g, nil
+}
+
+// SaveBucketGit replaces them.
+func SaveBucketGit(stateDir string, g Git) error {
+	return atomicfile.WriteJSON(filepath.Join(stateDir, BucketGitFile), g, 0o644)
+}
+
 // LoadManagedGit reads the companion's identities. A missing file is none.
 func LoadManagedGit(stateDir string) ([]GitIdentity, error) {
 	b, err := os.ReadFile(filepath.Join(stateDir, ManagedGitFile))
@@ -132,12 +159,21 @@ func (s *Settings) stateDir() string {
 	return filepath.Dir(s.path)
 }
 
-// GitIdentities are config.json's identities, then the companion's. A
-// config identity wins over a managed one with the same id. A managed file
-// that cannot be read adds nothing; `config check` says why.
+// GitIdentities are the bucket's identities, inside a bucket, then
+// config.json's, then the companion's. The first with an id wins. A managed
+// file that cannot be read adds nothing; `config check` says why.
 func (s *Settings) GitIdentities() []GitIdentity {
 	var out []GitIdentity
 	seen := map[string]bool{}
+	if g := s.bucketGit(); g != nil {
+		for _, id := range g.Identities {
+			if seen[id.ID] || id.Validate() != nil {
+				continue
+			}
+			seen[id.ID] = true
+			out = append(out, id)
+		}
+	}
 	if s != nil && s.Git != nil {
 		for _, g := range s.Git.Identities {
 			// An invalid one is left out rather than half used: its host
@@ -173,8 +209,21 @@ func (s *Settings) GitIdentity(id string) (GitIdentity, bool) {
 	return GitIdentity{}, false
 }
 
-// GitDefault is git.default, "" when it is not set.
+func (s *Settings) bucketGit() *Git {
+	dir := s.stateDir()
+	if dir == "" {
+		return nil
+	}
+	g, _ := LoadBucketGit(dir)
+	return g
+}
+
+// GitDefault is git.default, "" when it is not set. A bucket's own comes
+// first.
 func (s *Settings) GitDefault() string {
+	if g := s.bucketGit(); g != nil && g.Default != "" {
+		return g.Default
+	}
 	if s == nil || s.Git == nil {
 		return ""
 	}
