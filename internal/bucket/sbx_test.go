@@ -413,7 +413,7 @@ func TestWhatTheWallNeeds(t *testing.T) {
 		"rules it can't read": {func(s *sbxState) { s.Rules = nil }, "does not understand"},
 		"a rule for all allows": {func(s *sbxState) {
 			s.Rules = append(s.Rules, sbxRule{Scope: "global", Type: "network", Decision: "allow", Status: "active", Resources: []string{"example.com:443"}})
-		}, "deny-all"},
+		}, "sbx policy reset"},
 		"ssh keys":        {func(s *sbxState) { s.Settings["ssh.agentForwardingEnabled"] = true }, "ssh.agentForwardingEnabled false"},
 		"browser":         {func(s *sbxState) { s.Settings["browser.enabled"] = "yes" }, "browser.enabled false"},
 		"unknown setting": {func(s *sbxState) { delete(s.Settings, "clipboard.imagePaste") }, "does not understand"},

@@ -247,8 +247,16 @@ func (p *SbxPlace) Check(ctx context.Context) error {
 		return errUnreadable("policy ls")
 	}
 	if !sbxDeniesAll(rules) {
-		needs = append(needs, Need{Text: "Docker Sandboxes lets every sandbox reach more than its own rules say. A bucket is only a wall when the rule for all sandboxes denies everything; each then has its own list. This changes your other sandboxes too",
-			Command: "sbx policy reset --force && sbx policy init deny-all"})
+		// Set once, it can only be changed by starting over, which is not a
+		// command to hand somebody without saying what it takes with it.
+		n := Need{Text: "Docker Sandboxes has no rule for all sandboxes yet. A bucket is only a wall when that one denies everything; each sandbox then has a list of its own",
+			Command: "sbx policy init deny-all"}
+		if slices.ContainsFunc(rules, func(r sbxRule) bool { return r.Scope == "global" && r.Type == "network" }) {
+			n = Need{Text: "Docker Sandboxes lets every sandbox reach more than its own rules say, so a bucket would be no wall. The rule for all sandboxes has to deny everything (`sbx policy init deny-all`), " +
+				"and none may allow a host for all. To choose it again you have to start over with `sbx policy reset`, which removes the rules of all your sandboxes and stops them. See them first",
+				Command: "sbx policy ls"}
+		}
+		needs = append(needs, n)
 	}
 	if out, err = sets(); err != nil {
 		return err
