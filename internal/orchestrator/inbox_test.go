@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1116,5 +1117,36 @@ func TestInboxSendsToAnAnsweringTaskAreNotRefused(t *testing.T) {
 	}
 	if o.Snapshot().Awaiting {
 		t.Fatal("awaiting set though nobody was asked anything")
+	}
+}
+
+// A report's question the brain puts only in its details is still asked, as
+// the top-level reply's is (#381, #340).
+func TestAReportQuestionWithAnEmptySayAsksItsDetails(t *testing.T) {
+	h := newFakeHost()
+	o, _ := newStubOrch(t, h, Reply{
+		Say:     "On it.",
+		Actions: []Action{{Kind: ActCreateTask, Name: "Search filters", Repos: []NewRepo{{Name: "backend"}}, Instruction: "Fix."}},
+		Reports: []Report{{Task: "new", NeedsUser: true, Details: "Which DB: A or B?"}},
+	})
+	v, _, _ := o.Receive("cli", "a", "fix the filters")
+	settled(t, o, v.ID)
+	waitFor(t, func() bool { return len(h.noted()) >= 1 })
+	before := len(h.noted())
+
+	if _, err := o.Reply(v.ID, "and the sorting"); err != nil {
+		t.Fatal(err)
+	}
+	v = settled(t, o, v.ID)
+	if v.Status != ThreadAsking {
+		t.Fatalf("status %s, want the thread to wait on the question", v.Status)
+	}
+	if !slices.ContainsFunc(v.Messages, func(m Message) bool { return m.Text == "Which DB: A or B?" && m.Task == "new" }) {
+		t.Fatalf("the question did not reach the thread: %+v", v.Messages)
+	}
+	o.noteNews()
+	waitFor(t, func() bool { return len(h.noted()) > before })
+	if n := h.noted()[before]; !n.Asks || !strings.Contains(n.Text, "Which DB") {
+		t.Fatalf("the sender was not asked: %+v", n)
 	}
 }
