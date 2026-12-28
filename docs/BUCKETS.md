@@ -28,6 +28,10 @@ last seen, marked *asleep*, and opening one starts the bucket. It goes back to
 sleep after half an hour in which no agent worked, no stack ran and nobody was
 at one of its tasks (`idle_stop_minutes`; 0 never).
 
+Every bucket has an orchestrator of its own. Three things know only the tasks of
+`default` so far: messages from outside ([INBOX.md](INBOX.md)), a
+[companion](COMPANION.md), and the other computers of a [fleet](FLEET.md).
+
 ## Making one
 
 The bucket menu at the top of the window has *New bucket*; `fride bucket new`
