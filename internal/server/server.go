@@ -150,6 +150,9 @@ func (s *Server) Routes() *http.ServeMux {
 	if s.buckets != nil {
 		mux.HandleFunc("/api/buckets", s.handleBuckets)
 		mux.HandleFunc("/api/buckets/", s.handleBuckets)
+		mux.HandleFunc("/api/places", s.handlePlaces)
+		mux.HandleFunc("/api/signin", s.handleSignIn)
+		mux.HandleFunc("/api/signin/", s.handleSignIn)
 	}
 	if s.companion != nil {
 		// Like the inbox, never on the fleet listener: only here, on loopback.

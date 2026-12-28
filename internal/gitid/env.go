@@ -67,7 +67,10 @@ func Env(g settings.GitIdentity, fride, stateDir, token string) []string {
 			}
 		}
 	case settings.GitLab:
-		if token != "" {
+		if dir, err := GlabConfigDir(stateDir, g.ID); err == nil && g.OAuth && token != "" {
+			// The variables would win over the login in the folder.
+			env = append(env, "GLAB_CONFIG_DIR="+dir, "GITLAB_TOKEN=", "GITLAB_ACCESS_TOKEN=", "OAUTH_TOKEN=")
+		} else if token != "" {
 			env = append(env, "GITLAB_TOKEN="+token)
 		}
 		env = append(env, "GITLAB_HOST="+settings.HostKey(g.Host))

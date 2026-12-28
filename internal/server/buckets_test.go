@@ -16,8 +16,10 @@ import (
 	"github.com/Icewater1337/fride/internal/bucket"
 	"github.com/Icewater1337/fride/internal/config"
 	"github.com/Icewater1337/fride/internal/settings"
+	"github.com/Icewater1337/fride/internal/signin"
 	"github.com/Icewater1337/fride/internal/store"
 	"github.com/Icewater1337/fride/internal/term"
+	"github.com/Icewater1337/fride/internal/vault"
 )
 
 // An engine's answer arrives under the front's own origin, so nothing in it
@@ -114,7 +116,7 @@ func front(t *testing.T, place bucket.Place, names ...string) *Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.EnableBuckets(m)
+	s.EnableBuckets(m, signin.NewKeeper(vault.Open(bucket.Dir(home), vault.KeyFile(filepath.Join(home, "key")))))
 	t.Cleanup(s.StopBuckets)
 	for _, n := range names {
 		id, in, _ := strings.Cut(n, ":")

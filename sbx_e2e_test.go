@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Icewater1337/fride/internal/bucket"
+	"github.com/Icewater1337/fride/internal/signin"
 	"github.com/Icewater1337/fride/internal/vault"
 )
 
@@ -71,7 +72,7 @@ func TestSandboxWalls(t *testing.T) {
 			"commit": map[string]string{"name": "Jane", "email": "jane@" + id + ".example.com"},
 			"git": map[string]any{"identities": []map[string]string{{"id": "forge", "kind": "gitlab", "host": "gitlab." + id + ".example.com",
 				"name": "Jane", "email": "jane@" + id + ".example.com", "sign_in": "token"}}}}, nil)
-		if err := keep.Set(id, vault.GitToken("forge"), []byte(secret(id))); err != nil {
+		if err := signin.NewKeeper(keep).Set(id, "forge", signin.Login{Token: secret(id)}); err != nil {
 			t.Fatal(err)
 		}
 		f.call("POST", "/api/buckets/"+id+"/start", nil, nil)

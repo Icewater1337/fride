@@ -37,6 +37,9 @@ type GitIdentity struct {
 	// configuration in charge.
 	Name  string `json:"name,omitempty"`
 	Email string `json:"email,omitempty"`
+	// OAuth marks a GitLab login whose token is an OAuth one and not an access
+	// token: glab sends it differently, and it is renewed while tasks run.
+	OAuth bool `json:"oauth,omitempty"`
 	// Managed marks an identity the companion pushed. It is never read from
 	// or written to config.json: the file it comes from says it.
 	Managed bool `json:"-"`

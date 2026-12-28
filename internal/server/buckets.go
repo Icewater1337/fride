@@ -21,6 +21,7 @@ import (
 	"github.com/Icewater1337/fride/internal/atomicfile"
 	"github.com/Icewater1337/fride/internal/bucket"
 	"github.com/Icewater1337/fride/internal/fleet"
+	"github.com/Icewater1337/fride/internal/signin"
 	"github.com/Icewater1337/fride/internal/stack"
 	"github.com/Icewater1337/fride/internal/store"
 )
@@ -39,6 +40,9 @@ type bucketsState struct {
 
 	mu    sync.Mutex
 	known map[string]*engineView
+
+	keep  *signin.Keeper
+	flows map[string]*flow // sign-ins that no bucket has taken yet (logins.go)
 }
 
 // engineView is what the front knows of a bucket's engine besides its
@@ -54,10 +58,12 @@ type engineView struct {
 	kept   []byte        // what board.json holds
 	saved  time.Time     // when board.json was last written
 	used   time.Time     // when somebody last did something in the bucket
+	// checked is when its logins were last tried at their servers.
+	checked time.Time
 }
 
 // EnableBuckets makes this server the front of m's buckets.
-func (s *Server) EnableBuckets(m *bucket.Manager) {
+func (s *Server) EnableBuckets(m *bucket.Manager, keep *signin.Keeper) {
 	dial := (&net.Dialer{Timeout: 5 * time.Second}).DialContext
 	client := func(timeout time.Duration) *http.Client {
 		return &http.Client{
@@ -71,7 +77,9 @@ func (s *Server) EnableBuckets(m *bucket.Manager) {
 		m: m, mirrors: fleet.NewMirrors(nil),
 		client: client(8 * time.Second), stream: client(0), patient: client(abortWait),
 		known: map[string]*engineView{},
+		keep:  keep, flows: map[string]*flow{},
 	}
+	m.Prepare = s.prepare
 	m.Started = func(ctx context.Context, e *bucket.Engine) error {
 		// Before anybody uses it: the slots it must keep off.
 		return s.syncEngine(ctx, e)
@@ -91,6 +99,7 @@ func (s *Server) StopBuckets() {
 	if s.buckets == nil {
 		return
 	}
+	s.dropOldFlows(true)
 	s.buckets.mirrors.Close("", "")
 	s.buckets.saveBoards(true)
 	s.buckets.m.Close()
@@ -338,6 +347,7 @@ func (s *Server) lookAfter(e *bucket.Engine) {
 		return
 	}
 	b.askBoard(e, syncEvery)
+	s.freshLogins(e)
 	s.idleStop(e)
 }
 
@@ -570,6 +580,8 @@ type bucketView struct {
 	// Tasks is how many tasks it holds, as far as is known while it sleeps.
 	Tasks int    `json:"tasks"`
 	Label string `json:"label"`
+	// Logins is how its git logins stand, by identity id.
+	Logins map[string]loginView `json:"logins,omitempty"`
 }
 
 func (s *Server) bucketView(v bucket.View) bucketView {
@@ -580,6 +592,7 @@ func (s *Server) bucketView(v bucket.View) bucketView {
 		}
 		return out
 	}
+	out.Logins = s.loginViews(v.Bucket)
 	s.buckets.mu.Lock()
 	defer s.buckets.mu.Unlock()
 	k := s.buckets.viewLocked(v.ID)
@@ -608,6 +621,10 @@ func (s *Server) handleBuckets(w http.ResponseWriter, r *http.Request) {
 	m := s.buckets.m
 	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/buckets"), "/")
 	id, action, _ := strings.Cut(rest, "/")
+	if what, ok := strings.CutPrefix(action, "logins/"); ok {
+		s.handleLogins(w, r, id, what)
+		return
+	}
 	if id == "" {
 		switch r.Method {
 		case http.MethodGet:
@@ -666,14 +683,54 @@ func (s *Server) handleBuckets(w http.ResponseWriter, r *http.Request) {
 
 // createBucket: POST /api/buckets with a bucket's settings.
 func (s *Server) createBucket(w http.ResponseWriter, r *http.Request) {
-	var b bucket.Bucket
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&b); err != nil {
+	var req struct {
+		bucket.Bucket
+		// Signins are the sign-ins to take the logins from, by identity id.
+		Signins map[string]string `json:"signins"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 		writeErr(w, 400, err)
 		return
+	}
+	b := req.Bucket
+	if b.ID == "" {
+		if b.ID = s.freeID(b.Title); b.ID == "" {
+			writeErr(w, 400, fmt.Errorf("the bucket needs a name with a letter in it"))
+			return
+		}
+	}
+	logins := map[string]signin.Login{}
+	for i := range b.Git.Identities {
+		id := &b.Git.Identities[i]
+		from := req.Signins[id.ID]
+		if from == "" {
+			continue
+		}
+		l, err := s.takeLogin(from, id)
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		logins[id.ID] = l
 	}
 	if err := s.buckets.m.Create(b); err != nil {
 		writeErr(w, 400, err)
 		return
+	}
+	s.buckets.keep.Forget(b.ID) // of an earlier one with this id
+	for id, l := range logins {
+		if err := s.buckets.keep.Set(b.ID, id, l); err != nil {
+			// All of it or nothing.
+			if derr := s.buckets.m.Discard(b.ID); derr != nil {
+				err = errors.Join(err, derr)
+			}
+			s.buckets.keep.Forget(b.ID)
+			writeErr(w, 500, err)
+			return
+		}
+	}
+	for _, from := range req.Signins {
+		s.dropFlow(from)
 	}
 	v, _ := s.findBucket(b.ID)
 	writeJSON(w, 201, v)
@@ -687,18 +744,25 @@ func (s *Server) changeBucket(w http.ResponseWriter, r *http.Request, b bucket.B
 		writeErr(w, 400, err)
 		return
 	}
-	if err := s.buckets.m.Save(b); err != nil {
+	if err := s.saveBucket(r.Context(), b); err != nil {
 		writeErr(w, 400, err)
 		return
 	}
-	if e := s.buckets.m.Engine(id); e != nil {
-		if err := s.tellEngine(r.Context(), e); err != nil {
-			writeErr(w, 502, fmt.Errorf("saved, but the running bucket did not take it: %w", err))
-			return
-		}
-	}
 	v, _ := s.findBucket(id)
 	writeJSON(w, 200, v)
+}
+
+// saveBucket changes a bucket's settings, those of a running one too.
+func (s *Server) saveBucket(ctx context.Context, b bucket.Bucket) error {
+	if err := s.buckets.m.Save(b); err != nil {
+		return err
+	}
+	if e := s.buckets.m.Engine(b.ID); e != nil {
+		if err := s.tellEngine(ctx, e); err != nil {
+			return fmt.Errorf("saved, but the running bucket did not take it: %w", err)
+		}
+	}
+	return nil
 }
 
 // patched is b with the fields of a JSON object replaced, each as a whole:

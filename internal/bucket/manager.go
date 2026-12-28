@@ -371,6 +371,15 @@ func (m *Manager) start(id string) (e *Engine, err error) {
 	return e, nil
 }
 
+// Check says what is missing on this computer for a bucket to run in a place.
+func (m *Manager) Check(ctx context.Context, place string) error {
+	p := m.places[place]
+	if p == nil {
+		return fmt.Errorf("this FrIDE cannot run a bucket in %q", place)
+	}
+	return p.Check(ctx)
+}
+
 // Hello is what a running engine is told when its bucket's settings or logins
 // have changed. What guards the bucket outside is brought up to them first.
 func (m *Manager) Hello(ctx context.Context, id string) (Hello, error) {

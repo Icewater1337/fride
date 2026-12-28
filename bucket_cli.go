@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -13,12 +12,12 @@ import (
 	"github.com/Icewater1337/fride/internal/bucket"
 	"github.com/Icewater1337/fride/internal/config"
 	"github.com/Icewater1337/fride/internal/settings"
+	"github.com/Icewater1337/fride/internal/signin"
 	"github.com/Icewater1337/fride/internal/vault"
 )
 
-// openBuckets is the buckets of this FrIDE and their secrets.
-func openBuckets(cfg *config.Config) (*bucket.Manager, *vault.Vault, error) {
-	keep := openVault(cfg.StateDir)
+// openBuckets is the buckets of this FrIDE and their logins.
+func openBuckets(cfg *config.Config) (*bucket.Manager, *signin.Keeper, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, nil, err
@@ -34,22 +33,7 @@ func openBuckets(cfg *config.Config) (*bucket.Manager, *vault.Vault, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	m.Prepare = func(_ context.Context, b bucket.Bucket, h *bucket.Hello) error {
-		h.Tokens = map[string]string{}
-		for _, id := range b.Git.Identities {
-			tok, err := keep.Get(b.ID, vault.GitToken(id.ID))
-			switch {
-			case err == nil:
-				h.Tokens[id.ID] = string(tok)
-			case !errors.Is(err, vault.ErrNone):
-				return err
-			case id.SignIn != "":
-				h.Tokens[id.ID] = "" // its login is kept here, and there is none
-			}
-		}
-		return nil
-	}
-	return m, keep, nil
+	return m, signin.NewKeeper(openVault(cfg.StateDir)), nil
 }
 
 func openVault(stateDir string) *vault.Vault {
@@ -87,9 +71,9 @@ func cmdBucket(cfg *config.Config, args []string) {
 		if home == "" || len(rest) != 2 || !bucket.ValidID(rest[0]) || !settings.ValidGitID(rest[1]) {
 			check(usage)
 		}
-		tok, err := openVault(home).Get(rest[0], vault.GitToken(rest[1]))
+		l, err := signin.Read(openVault(home), rest[0], rest[1])
 		check(err)
-		fmt.Print(string(tok))
+		fmt.Print(l.Token)
 	default:
 		check(usage)
 	}

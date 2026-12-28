@@ -445,10 +445,10 @@ func cmdServe(cfg *config.Config, st *store.Store, args []string) {
 	srv := server.New(cfg, st, term.NewManager(), sub, port)
 	// In every mode: a bucket is reached over a connection of its own, not
 	// over the fleet's. Without them FrIDE is what it was before.
-	if m, _, err := openBuckets(cfg); err != nil {
+	if m, keep, err := openBuckets(cfg); err != nil {
 		fmt.Printf("note: no buckets — %v\n", err)
 	} else {
-		srv.EnableBuckets(m)
+		srv.EnableBuckets(m, keep)
 		if !m.Owner() {
 			fmt.Printf("note: %v\n", bucket.ErrNotOwner)
 		}

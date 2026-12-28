@@ -234,6 +234,7 @@ func (e *engineState) settle(stateDir string, hello bucket.Hello) error {
 	b := hello.Bucket
 	git := settings.Git{Default: b.Git.Default}
 	for _, id := range b.Git.Identities {
+		id.OAuth = id.Kind == settings.GitLab && id.SignIn == bucket.SignInBrowser
 		git.Identities = append(git.Identities, id.GitIdentity)
 		tok, told := hello.Tokens[id.ID]
 		if tok != "" {
@@ -294,7 +295,7 @@ func gitConfig(b bucket.Bucket) string {
 		hosts[h] = true
 		name, _, _ := strings.Cut(h, ":") // an ssh address has ssh's port, or none
 		fmt.Fprintf(&out, "[url %s]\n\tinsteadOf = %s\n\tinsteadOf = %s\n",
-			gitQuote("https://"+h+"/"), gitQuote("git@"+name+":"), gitQuote("ssh://git@"+name+"/"))
+			gitQuote(settings.HostURL(h)+"/"), gitQuote("git@"+name+":"), gitQuote("ssh://git@"+name+"/"))
 	}
 	for _, id := range b.Git.Identities {
 		add(id.Host)

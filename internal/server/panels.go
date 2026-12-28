@@ -59,7 +59,8 @@ func panelMay(r *http.Request) error {
 		return fmt.Errorf("a panel of the bucket %s reaches only that bucket", at[1:])
 	}
 	node, _, _ := strings.Cut(strings.TrimPrefix(path, "/api/node/"), "/")
-	if path == "/api/buckets" || strings.HasPrefix(path, "/api/buckets/") ||
+	first, _, _ := strings.Cut(strings.TrimPrefix(path, "/api/"), "/")
+	if first == "buckets" || first == "signin" || first == "places" ||
 		strings.HasPrefix(path, "/api/node/") && strings.Contains(node, "@") {
 		return errOtherBucket
 	}
