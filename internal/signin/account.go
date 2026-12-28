@@ -227,13 +227,22 @@ func (s Server) Repos(ctx context.Context, token string, oauth bool) ([]Repo, er
 		n := 0
 		switch s.Kind {
 		case settings.GitHub:
-			var rows []struct {
+			type row struct {
 				FullName    string `json:"full_name"`
 				CloneURL    string `json:"clone_url"`
 				Archived    bool   `json:"archived"`
 				Permissions struct{ Push bool }
 			}
-			if _, err := s.get(ctx, "/user/repos"+q+"&sort=pushed", token, oauth, &rows); err != nil {
+			var rows []row
+			var err error
+			if strings.HasPrefix(token, "ghs_") { // an app's, which is no user
+				var app struct{ Repositories []row }
+				_, err = s.get(ctx, "/installation/repositories"+q, token, oauth, &app)
+				rows = app.Repositories
+			} else {
+				_, err = s.get(ctx, "/user/repos"+q+"&sort=pushed", token, oauth, &rows)
+			}
+			if err != nil {
 				return nil, err
 			}
 			for _, r := range rows {

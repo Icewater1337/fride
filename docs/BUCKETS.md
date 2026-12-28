@@ -281,7 +281,7 @@ or `@<id>` for a bucket. It goes wherever the API takes a computer:
 | `DELETE …/secrets?kind=&name=&repo=&task=` | remove one |
 | `GET /api/deleted-buckets`, `POST …/<entry>/restore`, `DELETE …/<entry>` | the trash |
 | `GET /api/places` | where a bucket can run here, and what is missing for it |
-| `POST /api/signin` | start a sign-in: `{"kind", "host"}`, with `token` for an access token |
+| `POST /api/signin` | start a sign-in: `{"kind", "host"}`, with `token` for an access token or `companion` for one of the companion's git identities |
 | `GET`, `DELETE /api/signin/<id>` | where it stands (`state`, `code`, `url`, `account`), cancel it |
 | `POST /api/tasks/<task>/move` | `{"to": "@work", "check": true}` says what a move would do; without `check` it moves |
 

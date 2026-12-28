@@ -398,14 +398,20 @@ func (f *Flow) Cancel() {
 	<-f.over
 }
 
+// Handed is a flow that is over at once: a login that somebody else holds and
+// renews, of whom a is known.
+func Handed(s Server, token string, a Account) *Flow {
+	f := &Flow{Server: s, state: Done, account: a, cancel: func() {}, over: make(chan struct{}),
+		login: Login{Token: token, Account: a.Login, Expires: a.Expires}}
+	close(f.over)
+	return f
+}
+
 // WithToken is a flow that is over at once: an access token, tried out.
 func WithToken(ctx context.Context, s Server, token string) (*Flow, error) {
 	a, err := s.Who(ctx, token, false)
 	if err != nil {
 		return nil, err
 	}
-	f := &Flow{Server: s, state: Done, account: a, cancel: func() {}, over: make(chan struct{}),
-		login: Login{Token: token, Account: a.Login, Expires: a.Expires}}
-	close(f.over)
-	return f, nil
+	return Handed(s, token, a), nil
 }

@@ -276,6 +276,9 @@ set is `404`, and nothing is touched: it may be the user's own. Tasks
 created with a removed identity run with git's own configuration from their
 next session on.
 
+These identities are for the tasks of `default`. A [bucket](BUCKETS.md) gets one
+only if the user picks it as the bucket's login.
+
 ## The webhook
 
 Whenever a thread has news (the moments [INBOX.md](INBOX.md#hearing-back)

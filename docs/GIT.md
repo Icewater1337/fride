@@ -159,6 +159,12 @@ use a fine-grained access token on GitHub, or a project token on GitLab.
 For an access token tick `repo` and `workflow` at GitHub, or `api` and
 `write_repository` at GitLab.
 
+Where a companion set git identities ([COMPANION.md](COMPANION.md#git-identities)),
+each is offered as a third way to sign in. A bucket has none of them until you
+pick one. It then follows the companion: a new token reaches the bucket, awake or
+not, and when the companion takes the identity back or gives it another server,
+the bucket has no login there any more.
+
 While a bucket is awake, FrIDE renews its direct GitLab logins itself, also
 while agents work, and asks each server once an hour whether a login still
 holds. One that is refused, or ends within 14 days, is marked on the bucket,

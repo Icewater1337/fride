@@ -201,6 +201,7 @@ func (s *Server) companionPutIdentity(w http.ResponseWriter, r *http.Request, id
 	} else {
 		log.Printf("git identity %s: set by the companion", id)
 	}
+	s.companionChanged(id)
 	cur, _ := s.cfg.Settings.GitIdentity(id)
 	writeJSON(w, 200, s.identityView(cur))
 }
@@ -237,6 +238,7 @@ func (s *Server) companionDeleteIdentity(w http.ResponseWriter, id string) {
 		writeErr(w, 500, err)
 		return
 	}
+	s.companionChanged(id)
 	log.Printf("git identity %s: removed by the companion", id)
 	w.WriteHeader(http.StatusNoContent)
 }

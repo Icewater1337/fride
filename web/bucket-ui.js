@@ -297,6 +297,12 @@ const TOKEN_HELP = {
 function signInForm(host, { fixed, onChange }) {
   const form = { kind: fixed ? fixed.kind : 'github', host: fixed ? fixed.host : 'github.com', way: 'browser', id: '', done: null, gen: 0 };
   let clientID = '';
+  // What the companion holds (docs/COMPANION.md), if there is one.
+  let given = [];
+  api.get('/api/git/identities').then(r => {
+    given = (r.identities || []).filter(g => g.managed && g.has_token && (!fixed || (g.kind === fixed.kind && g.host === fixed.host)));
+    if (given.length && !form.id && !host.contains(document.activeElement)) draw();
+  }).catch(() => {});
 
   form.cancel = () => {
     form.gen++;
@@ -336,21 +342,23 @@ function signInForm(host, { fixed, onChange }) {
       for (const n of a.notes || []) host.appendChild(el('p', 'hint', n));
       return;
     }
-    if (!fixed) {
+    if (!fixed && !byCompanion()) {
       const h = textInput(form.host, { github: 'github.com', gitlab: 'gitlab.example.com' }[form.kind] || 'git.example.com');
       h.addEventListener('input', () => { form.host = h.value.trim(); clientID = ''; });
       h.disabled = !!form.id;
       host.appendChild(field('Server', h));
     }
-    if (form.kind !== 'generic') {
+    const choice = [
+      { id: 'token', label: 'Access token', detail: 'You make a token on its page and paste it here.' },
+      ...given.filter(g => g.kind === form.kind).map(g => ({ id: 'companion:' + g.id, label: `The companion's: ${g.label}`, detail: `What the program FrIDE is paired with has for ${g.host}` })),
+    ];
+    if (form.kind !== 'generic') choice.unshift({ id: 'browser', label: `Sign in with ${form.kind === 'github' ? 'GitHub' : 'GitLab'}`, detail: 'You confirm a short code on its page. No token to copy.' });
+    if (choice.length > 1) {
       const ways = el('div', 'segmented');
-      segmented(ways, [
-        { id: 'browser', label: `Sign in with ${form.kind === 'github' ? 'GitHub' : 'GitLab'}`, detail: 'You confirm a short code on its page. No token to copy.' },
-        { id: 'token', label: 'Access token', detail: 'You make a token on its page and paste it here.' },
-      ], form.way, w => { form.way = w; reset(); });
+      segmented(ways, choice, form.way, w => { form.way = w; reset(); });
       host.appendChild(ways);
     }
-    if (form.way === 'token') tokenPart(); else browserPart();
+    if (byCompanion()) companionPart(byCompanion()); else if (form.way === 'token') tokenPart(); else browserPart();
     if (extra) say(extra);
   }
 
@@ -358,6 +366,13 @@ function signInForm(host, { fixed, onChange }) {
   function say(box) {
     host.appendChild(box);
     box.scrollIntoView({ block: 'nearest' });
+  }
+
+  function byCompanion() { return given.find(g => form.way === 'companion:' + g.id && g.kind === form.kind); }
+
+  function companionPart(g) {
+    host.appendChild(el('p', 'hint', `This bucket then reaches what the companion's login reaches at ${g.host}. The companion renews it; when it takes the login back, the bucket has none.`));
+    host.appendChild(button('Use it', 'ghost sm', () => { form.host = g.host; return begin({ companion: g.id }); }, 'key'));
   }
 
   function tokenPart() {
@@ -723,7 +738,7 @@ function loginList(b) {
   const again = async () => { const f = buckets.list.find(x => x.id === b.id); await loadBuckets(); editBucket(buckets.list.find(x => x.id === b.id) || f); };
   for (const id of (b.git || {}).identities || []) {
     const l = (b.logins || {})[id.id] || {};
-    const row = elt('div', 'baserow', icon('key'), el('span', null, id.host), el('span', 'n', [l.account, l.warning || (l.renews ? 'renewed by FrIDE' : '')].filter(Boolean).join(' · ')), el('span', 'sp'));
+    const row = elt('div', 'baserow', icon('key'), el('span', null, id.host), el('span', 'n', [l.account, l.warning || (id.from ? 'from the companion' : l.renews ? 'renewed by FrIDE' : '')].filter(Boolean).join(' · ')), el('span', 'sp'));
     row.appendChild(button('Check', 'mini', async () => {
       const v = await api.post(bucketURL(b, `/logins/${encodeURIComponent(id.id)}/check`), {});
       toast(v.warning || `${id.host} takes this login.`, v.warning ? 'error' : 'ok');
