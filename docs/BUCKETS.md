@@ -210,7 +210,7 @@ or `@<id>` for a bucket. It goes wherever the API takes a computer:
 | | |
 |---|---|
 | `GET /api/buckets` | all buckets, with their state |
-| `POST /api/buckets` | create one from its settings; `signins` names, per identity, the sign-in to take its login from |
+| `POST /api/buckets` | create one from its settings; `signins` names, per identity, the sign-in to take its login from. `?check=1` only says whether it could be made |
 | `GET`, `PATCH /api/buckets/<id>` | read it, change the fields named |
 | `DELETE /api/buckets/<id>?confirm=<name>` | delete it; a copy stays 30 days |
 | `POST /api/buckets/<id>/start`, `/stop` | wake it, put it to sleep; `start?new=1` makes a new machine for one whose own is gone |

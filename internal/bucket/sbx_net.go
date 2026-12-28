@@ -58,6 +58,34 @@ func ownHosts(b Bucket) []string {
 	return append(out, b.Network...)
 }
 
+// newHosts refuses a host that b, but not old, asks for and never could reach.
+// The start would refuse it too, but by then the bucket is made. What old had
+// is left alone: an address can become this computer's later, and that must
+// not keep the rest of the settings from being changed.
+func newHosts(b, old Bucket) error {
+	if !b.Walled() {
+		return nil
+	}
+	had := ownHosts(old)
+	for _, h := range ownHosts(b) {
+		if slices.Contains(had, h) {
+			continue
+		}
+		if _, err := hostRule(h); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// hostRule is the rule for a host that is not this computer.
+func hostRule(h string) (string, error) {
+	if thisComputer(h) {
+		return "", fmt.Errorf("%s is this computer; a bucket in a virtual machine never reaches it", h)
+	}
+	return NetworkRule(h)
+}
+
 // serviceHosts are the hosts sbx puts the login of one of its own services
 // into requests to.
 var serviceHosts = map[string][]string{
@@ -99,10 +127,7 @@ func rulesFor(b Bucket, everyone sbxSecrets, allow map[string]string) (rules, le
 			rules = append(rules, r)
 			return nil
 		}
-		if thisComputer(h) {
-			return fmt.Errorf("network: %s is this computer; a bucket never reaches it", h)
-		}
-		r, err := NetworkRule(h)
+		r, err := hostRule(h)
 		if err == nil {
 			rules = append(rules, r)
 		}

@@ -292,6 +292,8 @@ func bucketNew(args []string) {
 		b.Repos = askRepos(a, from.ID)
 	}
 
+	req.Bucket = b
+	apiCall("POST", "/api/buckets?check=1", req, nil, time.Minute)
 	fmt.Println("\nThe check:")
 	bad := false
 	try := from.ID
@@ -333,7 +335,6 @@ func bucketNew(args []string) {
 	if !yes && !a.yes("Make the bucket?", true) {
 		fail(errors.New("nothing was made"))
 	}
-	req.Bucket = b
 	var made bucketInfo
 	apiCall("POST", "/api/buckets", req, &made, 2*time.Minute)
 	cleanup = nil // the bucket has the login now

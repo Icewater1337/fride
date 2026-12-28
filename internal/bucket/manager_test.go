@@ -357,3 +357,38 @@ func TestDeleteAndTakeBack(t *testing.T) {
 		t.Error("default was deleted")
 	}
 }
+
+// A host nobody can reach from inside is refused before anything is made, and
+// again when it is added; one that was there already blocks nothing.
+func TestHostsThatNeverWork(t *testing.T) {
+	m, err := Open(t.TempDir(), map[string]Place{Sbx: &fakePlace{}, Here: &fakePlace{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := Bucket{ID: "work", RunsIn: Sbx, Commit: Person{Name: "J", Email: "j@example.com"}, Repos: []string{"http://127.0.0.1:3000/team/app.git"}}
+	if err := m.Create(b); err == nil || !strings.Contains(err.Error(), "127.0.0.1:3000 is this computer") {
+		t.Errorf("created: %v", err)
+	}
+	if _, err := os.Stat(m.Files("work").Root); err == nil {
+		t.Error("something was made")
+	}
+	b.RunsIn = Here // no wall, so it does reach it
+	if err := m.Fits(b); err != nil {
+		t.Error(err)
+	}
+	b.RunsIn, b.Repos = Sbx, nil
+	if err := m.Create(b); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Fits(b); err == nil {
+		t.Error("it fits twice")
+	}
+	own := b
+	own.Network = []string{"localhost:5432"}
+	if err := m.Save(own); err == nil {
+		t.Error("localhost was added")
+	}
+	if err := newHosts(own, own); err != nil {
+		t.Errorf("what was there already blocks a change: %v", err)
+	}
+}

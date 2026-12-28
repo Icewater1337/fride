@@ -561,7 +561,7 @@ main { flex: 1; min-height: 0; display: flex; }
 .bmove-what { display: flex; flex-direction: column; gap: 6px; margin: 12px 0; }
 .pop-error { padding: 0 22px; white-space: pre-line; }
 .warn.soft { color: var(--fg); }
-@media (max-width: 640px) { .two { grid-template-columns: 1fr; } .bucket-row { flex-direction: column; } }
+@media (max-width: 640px) { .two { grid-template-columns: 1fr; } .bucket-row { flex-direction: column; } .bucket-pick .lbl { display: none; } }
 .pill.followups { color: var(--accent-fg); border-color: var(--accent-line); border-style: dashed; }
 .pill.amber { color: var(--amber); border-color: var(--amber-line); background: var(--amber-soft); }
 

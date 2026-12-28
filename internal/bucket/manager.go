@@ -215,12 +215,15 @@ func (m *Manager) Save(b Bucket) error {
 			return errors.New("memory_mb cannot be changed: it is set when the virtual machine is made")
 		}
 	}
+	if err := newHosts(b, old); err != nil {
+		return err
+	}
 	b.Created = old.Created
 	return save(m.stateDir, b)
 }
 
-// Create adds a bucket. Nothing of it runs yet.
-func (m *Manager) Create(b Bucket) error {
+// Fits says why a bucket could not be created, without creating it.
+func (m *Manager) Fits(b Bucket) error {
 	if !m.Owner() {
 		return ErrNotOwner
 	}
@@ -232,6 +235,20 @@ func (m *Manager) Create(b Bucket) error {
 	}
 	if m.places[b.RunsIn] == nil {
 		return fmt.Errorf("this FrIDE cannot run a bucket in %q", b.RunsIn)
+	}
+	if err := newHosts(b, Bucket{}); err != nil {
+		return err
+	}
+	if _, err := os.Lstat(m.Files(b.ID).Root); err == nil {
+		return fmt.Errorf("there is a bucket %q already", b.ID)
+	}
+	return nil
+}
+
+// Create adds a bucket. Nothing of it runs yet.
+func (m *Manager) Create(b Bucket) error {
+	if err := m.Fits(b); err != nil {
+		return err
 	}
 	s := m.slot(b.ID)
 	s.op.Lock()

@@ -748,6 +748,14 @@ func (s *Server) createBucket(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 409, ans)
 		return
 	}
+	if r.URL.Query().Get("check") != "" { // only whether it could be made
+		if err := s.buckets.m.Fits(b); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
+		return
+	}
 	if err := s.buckets.m.Create(b); err != nil {
 		writeErr(w, 400, err)
 		return

@@ -344,7 +344,13 @@ function signInForm(host, { fixed, onChange }) {
       host.appendChild(ways);
     }
     if (form.way === 'token') tokenPart(); else browserPart();
-    if (extra) host.appendChild(extra);
+    if (extra) say(extra);
+  }
+
+  // say adds what just happened, where it is seen: the dialog may be scrolled.
+  function say(box) {
+    host.appendChild(box);
+    box.scrollIntoView({ block: 'nearest' });
   }
 
   function tokenPart() {
@@ -420,8 +426,8 @@ function signInForm(host, { fixed, onChange }) {
         box.append(go, el('div', 'hint', 'Enter the code there and confirm. This page goes on by itself.'),
           button('Cancel', 'ghost xs', async () => reset()));
         draw();
-        host.querySelectorAll('button:not(.segmented button)').forEach(b => { b.disabled = true; });
-        host.appendChild(box);
+        host.querySelectorAll('button:not(.segmented button)').forEach(b => b.remove());
+        say(box);
       }
       await new Promise(r => setTimeout(r, 900));
       if (gen !== form.gen) return;
@@ -590,6 +596,7 @@ async function editBucket(b) {
     if (!s.place) throw new Error('Choose where the bucket runs.');
     if (form.kind && !form.done) throw new Error('Sign in, or choose “Not now”.');
     if (!w.commit.name || !w.commit.email) { (w.commit.name ? email : name).focus(); throw new Error('Say who commits in this bucket: name and email.'); }
+    await api.post('/api/buckets?check=1', request(w));
     const lines = await Promise.all(s.repos.map(async u => {
       try {
         const a = await api.post(`/api/signin/${form.id || 'none'}/try`, { repo: u });
@@ -611,15 +618,18 @@ async function editBucket(b) {
     go.textContent = 'Create bucket';
   }
 
-  async function create() {
-    const w = wanted();
+  function request(w) {
     const req = { ...w, runs_in: s.place };
     if (form.done) {
       const id = form.kind === 'generic' ? 'git' : form.kind;
       req.git = { default: id, identities: [{ id, kind: form.kind, host: form.host, name: w.commit.name, email: w.commit.email }] };
       req.signins = { [id]: form.id };
     }
-    const made = await api.post('/api/buckets', req);
+    return req;
+  }
+
+  async function create() {
+    const made = await api.post('/api/buckets', request(wanted()));
     form.id = ''; // the bucket has it now
     pop.classList.add('hidden');
     await loadBuckets();
