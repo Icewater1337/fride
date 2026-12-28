@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"time"
+
+	"github.com/Icewater1337/fride/internal/agent"
 )
 
 // Progress notes for inbox threads.
@@ -51,6 +53,11 @@ func (o *Orchestrator) heartbeat(obs []Observation, shown []string) {
 			if t.Text != "" {
 				ts.lastWords = t.Text
 			}
+		}
+		// An agent without a transcript has no Turns; its screen is the only
+		// sign of work, so a screen that changed counts as activity.
+		if !agent.Tailable(agent.Normalize(ob.Task.Agent)) {
+			ts.lastActive = maxTime(ts.lastActive, now.Add(-ob.Idle))
 		}
 		if ts.lastActive.IsZero() {
 			ts.lastActive = now // the first look: count from here

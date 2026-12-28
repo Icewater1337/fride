@@ -187,3 +187,41 @@ func TestTheBrainLooksAtAStallBeforeTheSenderHears(t *testing.T) {
 		t.Fatalf("%d notes while the brain cannot look, want 1", n)
 	}
 }
+
+// An agent without a transcript (Codex, Antigravity) has no Turns; its screen
+// is what shows it working. One busy for 21 minutes is not stalled, and its
+// thread keeps getting notes (#380).
+func TestANonTailableAgentWorkingOnScreenIsNotStalled(t *testing.T) {
+	o := newTestOrch(t, newFakeHost())
+	following(o, time.Hour)
+	busy := Observation{Task: TaskInfo{Slug: "t1", Agent: "codex"}, Running: true, Idle: 5 * time.Second}
+	o.heartbeat([]Observation{busy}, nil)
+	// 21 minutes pass, the screen moving all the while.
+	later := func() {
+		o.mu.Lock()
+		ts := o.mem.tasks["t1"]
+		ts.lastActive = ts.lastActive.Add(-stallAfter - time.Minute)
+		o.mem.tasks["t1"] = ts
+		for i := range o.st.Messages {
+			o.st.Messages[i].Time = o.st.Messages[i].Time.Add(-stallAfter - time.Minute)
+		}
+		o.mu.Unlock()
+	}
+	later()
+	obs := []Observation{busy}
+	o.heartbeat(obs, nil)
+	if obs[0].Stalled != 0 {
+		t.Fatalf("marked stalled for %s while its screen was active", obs[0].Stalled)
+	}
+	later()
+	o.heartbeat([]Observation{busy}, nil)
+	got := heartbeats(o)
+	if len(got) != 3 {
+		t.Fatalf("%d notes, want 3: one per heartbeat gap; notes = %+v", len(got), got)
+	}
+	for _, m := range got {
+		if !strings.Contains(m.Text, "still working") {
+			t.Fatalf("note = %q, want still working", m.Text)
+		}
+	}
+}
