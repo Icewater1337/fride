@@ -32,12 +32,18 @@ func Env(g settings.GitIdentity, fride, stateDir, token string) []string {
 	// (a keychain holding another account) is not asked, while every other
 	// host keeps it. Entries the process inherited stay, ours come after.
 	n := inheritedConfigCount()
-	key := "credential.https://" + settings.HostKey(g.Host) + ".helper"
 	helper := "!" + shellQuote(fride) + " git credential --home " + shellQuote(stateDir) + " " + g.ID
-	env = append(env,
-		"GIT_CONFIG_KEY_"+strconv.Itoa(n)+"="+key, "GIT_CONFIG_VALUE_"+strconv.Itoa(n)+"=",
-		"GIT_CONFIG_KEY_"+strconv.Itoa(n+1)+"="+key, "GIT_CONFIG_VALUE_"+strconv.Itoa(n+1)+"="+helper,
-		"GIT_CONFIG_COUNT="+strconv.Itoa(n+2))
+	at := []string{"https://" + settings.HostKey(g.Host)}
+	if u := settings.HostURL(g.Host); u != at[0] {
+		at = append(at, u)
+	}
+	for _, u := range at {
+		for _, v := range []string{"", helper} {
+			env = append(env, "GIT_CONFIG_KEY_"+strconv.Itoa(n)+"=credential."+u+".helper", "GIT_CONFIG_VALUE_"+strconv.Itoa(n)+"="+v)
+			n++
+		}
+	}
+	env = append(env, "GIT_CONFIG_COUNT="+strconv.Itoa(n))
 
 	// The forge tools do not ask git's helper; they read the environment.
 	switch g.Kind {
