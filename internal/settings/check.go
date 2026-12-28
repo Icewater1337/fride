@@ -206,7 +206,9 @@ func (s *Settings) checkProfile(pn string, p *Profile, repos map[string]bool) []
 		return out
 	}
 	if len(p.Services) == 0 {
-		add(true, ".services", "a profile needs at least one service")
+		// Not an error: a new bucket starts out like this, and works.
+		add(false, ".services", "no services: there is no stack to start")
+		return out
 	}
 	if p.Entry == "" {
 		add(false, ".entry", "no entry service: the UI will not know which URL is the app")

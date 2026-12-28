@@ -40,7 +40,8 @@ func (s *Server) changes(t *store.Task) review.Changes {
 // fromBrowser is set by a node's proxy on a request it forwards from a
 // person's browser. The other node cannot see that Origin any more (the proxy
 // removes it, and the fleet listener refuses it), and it decides by this
-// whether a review approval counts. It is believed only on the fleet listener.
+// whether a review approval counts. It is believed only on the fleet listener
+// and from an engine's front.
 const fromBrowser = "X-Fride-From-Browser"
 
 // gateExtras fills in what only the server knows: who an approval from here
@@ -73,6 +74,9 @@ func approver(r *http.Request) (via string, human bool) {
 			node = id.LoginName
 		}
 		return "fleet: " + node, r.Header.Get(fromBrowser) == "1"
+	}
+	if fromFront(r) && r.Header.Get(fromBrowser) == "1" {
+		return "browser", true // the front has checked the Origin
 	}
 	if r.Header.Get("Origin") != "" {
 		return "browser", true

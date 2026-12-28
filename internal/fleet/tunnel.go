@@ -119,13 +119,38 @@ func closeWrite(c net.Conn) {
 	}
 }
 
-// openTunnel is the viewing side of one connection.
+// Target is where mirrored connections go: a node of the fleet, or a bucket's
+// engine on this computer.
+type Target struct {
+	// Node is the address the UI knows it by, which a mirror is closed by.
+	Node string
+	Addr string
+	// Key is sent as a bearer token; "" for a node, which knows its callers
+	// by the network they come over.
+	Key  string
+	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
+}
+
+// openTunnel is the viewing side of one connection to a node.
 func openTunnel(ctx context.Context, n Network, addr string, port int) (net.Conn, *bufio.Reader, error) {
-	c, err := n.DialContext(ctx, "tcp", addr)
+	return tunnelTo(ctx, Target{Addr: addr, Dial: n.DialContext}, port)
+}
+
+// tunnelTo is openTunnel for any target.
+func tunnelTo(ctx context.Context, t Target, port int) (net.Conn, *bufio.Reader, error) {
+	dial := t.Dial
+	if dial == nil {
+		dial = (&net.Dialer{}).DialContext
+	}
+	c, err := dial(ctx, "tcp", t.Addr)
 	if err != nil {
 		return nil, nil, err
 	}
-	req := fmt.Sprintf("GET /fleet/tunnel?port=%d HTTP/1.1\r\nHost: %s\r\nUpgrade: %s\r\nConnection: Upgrade\r\n\r\n", port, Host, tunnelProto)
+	auth := ""
+	if t.Key != "" {
+		auth = "Authorization: Bearer " + t.Key + "\r\n"
+	}
+	req := fmt.Sprintf("GET /fleet/tunnel?port=%d HTTP/1.1\r\nHost: %s\r\n%sUpgrade: %s\r\nConnection: Upgrade\r\n\r\n", port, Host, auth, tunnelProto)
 	if _, err := io.WriteString(c, req); err != nil {
 		c.Close()
 		return nil, nil, err
@@ -162,12 +187,20 @@ type Mirrors struct {
 	m   map[int]*Mirror
 }
 
+// NewMirrors mirrors ports of the nodes of n; nil when every mirror is opened
+// with a Target of its own.
 func NewMirrors(n Network) *Mirrors { return &Mirrors{net: n, m: map[int]*Mirror{}} }
 
 // Open mirrors each port of a remote task onto the same local port. A port
 // already in use here (this machine's own task in the same slot, say) is
 // reported, not taken over.
 func (ms *Mirrors) Open(node, addr, task string, ports []int) (opened []int, problems []string) {
+	return ms.OpenAt(Target{Node: node, Addr: addr, Dial: ms.net.DialContext}, task, ports)
+}
+
+// OpenAt is Open for any target.
+func (ms *Mirrors) OpenAt(t Target, task string, ports []int) (opened []int, problems []string) {
+	node := t.Node
 	ms.mu.Lock()
 	defer ms.mu.Unlock()
 	for _, p := range ports {
@@ -186,13 +219,13 @@ func (ms *Mirrors) Open(node, addr, task string, ports []int) (opened []int, pro
 		}
 		m := &Mirror{Node: node, Task: task, Port: p, ln: ln, live: map[net.Conn]struct{}{}}
 		ms.m[p] = m
-		go ms.serve(m, addr)
+		go ms.serve(m, t)
 		opened = append(opened, p)
 	}
 	return opened, problems
 }
 
-func (ms *Mirrors) serve(m *Mirror, addr string) {
+func (ms *Mirrors) serve(m *Mirror, t Target) {
 	for {
 		c, err := m.ln.Accept()
 		if err != nil {
@@ -205,7 +238,7 @@ func (ms *Mirrors) serve(m *Mirror, addr string) {
 			}
 			defer ms.untrack(m, c, true)
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			remote, br, err := openTunnel(ctx, ms.net, addr, m.Port)
+			remote, br, err := tunnelTo(ctx, t, m.Port)
 			cancel()
 			if err != nil {
 				_, _ = io.WriteString(c, "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nFrIDE could not reach "+m.Node+": "+err.Error()+"\n")

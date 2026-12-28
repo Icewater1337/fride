@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,6 +28,7 @@ import (
 	"time"
 
 	"github.com/Icewater1337/fride/internal/agent"
+	"github.com/Icewater1337/fride/internal/bucket"
 	"github.com/Icewater1337/fride/internal/companion"
 	"github.com/Icewater1337/fride/internal/config"
 	"github.com/Icewater1337/fride/internal/doctor"
@@ -209,6 +211,15 @@ func main() {
 			fmt.Print(helpText)
 			return
 		}
+	}
+	if os.Args[1] == "serve" && slices.Contains(os.Args[2:], "--engine") {
+		// Internal: a bucket's engine, started by a front (docs/BUCKETS.md). Its
+		// home may not exist yet, so before config.json is read.
+		if err := server.RunEngine(os.Stdin, os.Stdout, version); err != nil {
+			fmt.Fprintln(os.Stderr, "error: "+err.Error())
+			os.Exit(1)
+		}
+		return
 	}
 	cfg := config.Default()
 
@@ -429,6 +440,16 @@ func cmdServe(cfg *config.Config, st *store.Store, args []string) {
 			filepath.Join(cfg.StateDir, "config.json"))
 	}
 	srv := server.New(cfg, st, term.NewManager(), sub, port)
+	// In every mode: a bucket is reached over a connection of its own, not
+	// over the fleet's. Without them FrIDE is what it was before.
+	if m, err := bucket.Open(cfg.StateDir, map[string]bucket.Place{bucket.Here: bucket.HerePlace{}}); err != nil {
+		fmt.Printf("note: no buckets — %v\n", err)
+	} else {
+		srv.EnableBuckets(m)
+		if !m.Owner() {
+			fmt.Printf("note: %v\n", bucket.ErrNotOwner)
+		}
+	}
 	mode := serveMode(cfg, args, os.Getenv)
 	if mode.companion {
 		// The companion takes over what fleet mode does — placement, moves —
@@ -443,16 +464,23 @@ func cmdServe(cfg *config.Config, st *store.Store, args []string) {
 	}
 	if mode.fleet {
 		joinFleet(cfg, srv, mode.name)
-		// Leave the fleet properly on Ctrl-C or a stop signal: an ephemeral
-		// node logs out, so it disappears from the tailnet at once.
-		sig := make(chan os.Signal, 1)
-		signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
-		go func() {
-			<-sig
-			srv.StopFleet()
-			os.Exit(0)
-		}()
 	}
+	// On Ctrl-C or a stop signal the buckets' engines end in good order, and
+	// the fleet is left properly: an ephemeral node logs out, so it disappears
+	// from the tailnet at once.
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		got := <-sig
+		srv.StopBuckets()
+		srv.StopFleet()
+		if mode.fleet {
+			os.Exit(0)
+		}
+		// Ends the way it would have without this handler.
+		signal.Reset(got)
+		_ = syscall.Kill(os.Getpid(), got.(syscall.Signal))
+	}()
 	check(srv.Listen(port))
 }
 
