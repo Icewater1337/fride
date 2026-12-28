@@ -49,16 +49,21 @@ func (f *front) signIn(s *standin.Server, kind, host string, yes bool) signinSta
 	}
 }
 
-// A bucket from the sign-in to the push: made with a direct GitLab login,
-// which is renewed while a terminal in it works, with a commit identity that
-// is not the computer's; a task that moves out of "default" with its commits,
-// its uncommitted work and its conversation; a login that is refused and made
-// anew. And in no answer, log or file is a token to be read.
-func TestABucketWithItsLogin(t *testing.T) {
-	if testing.Short() {
-		t.Skip("builds the binary and starts several servers")
-	}
-	t.Parallel()
+// lab is a computer of its own with a FrIDE on it, whose "default" has one
+// repository, and a stand-in GitLab that serves the same one.
+type lab struct {
+	f              *front
+	bin            string
+	env            []string
+	forge          *standin.Server
+	host, address  string // the server, and the repository there
+	home, ws, user string
+	bare           string // the server's repository
+	git            func(dir string, args ...string) string
+}
+
+func newLab(t *testing.T, lasts time.Duration) *lab {
+	t.Helper()
 	bin := buildFride(t)
 	root, err := filepath.EvalSymlinks(t.TempDir()) // as Claude Code notes it
 	if err != nil {
@@ -77,9 +82,9 @@ func TestABucketWithItsLogin(t *testing.T) {
 		return strings.TrimSpace(string(out))
 	}
 	git(root, "clone", "-q", "--bare", src, bare)
-	forge := &standin.Server{Repos: served, Lasts: 14 * time.Second}
+	forge := &standin.Server{Repos: served, Lasts: lasts}
 	srv := httptest.NewServer(forge)
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 	host := strings.TrimPrefix(srv.URL, "http://")
 	address := srv.URL + "/team/app.git"
 
@@ -110,8 +115,24 @@ func TestABucketWithItsLogin(t *testing.T) {
 		os.WriteFile(gitconfig, []byte("[user]\n\tname = This Computer\n\temail = computer@example.com\n"), 0o600)); err != nil {
 		t.Fatal(err)
 	}
-	f := serveFride(t, bin, home, freeBase(t, base), []string{"GIT_CONFIG_GLOBAL=" + gitconfig, "SHELL=/bin/sh", "HOME=" + user, "CLAUDE_CONFIG_DIR=",
-		"PATH=" + tools + ":" + os.Getenv("PATH")})
+	env := []string{"GIT_CONFIG_GLOBAL=" + gitconfig, "SHELL=/bin/sh", "HOME=" + user, "CLAUDE_CONFIG_DIR=",
+		"PATH=" + tools + ":" + os.Getenv("PATH")}
+	f := serveFride(t, bin, home, freeBase(t, base), env)
+	return &lab{f: f, bin: bin, env: env, forge: forge, host: host, address: address, home: home, ws: ws, user: user, bare: bare, git: git}
+}
+
+// A bucket from the sign-in to the push: made with a direct GitLab login,
+// which is renewed while a terminal in it works, with a commit identity that
+// is not the computer's; a task that moves out of "default" with its commits,
+// its uncommitted work and its conversation; a login that is refused and made
+// anew. And in no answer, log or file is a token to be read.
+func TestABucketWithItsLogin(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the binary and starts several servers")
+	}
+	t.Parallel()
+	l := newLab(t, 14*time.Second)
+	f, forge, host, address, home, ws, user, bare, git := l.f, l.forge, l.host, l.address, l.home, l.ws, l.user, l.bare, l.git
 
 	// A task in "default": a commit, uncommitted work, an ignored file and a
 	// conversation.
@@ -333,4 +354,96 @@ func (f *front) agentSays(at, slug, want string) string {
 		}
 	}
 	return ""
+}
+
+// fride runs a command against the lab's server and returns what it printed.
+func (l *lab) fride(answers string, args ...string) (string, error) {
+	cmd := exec.Command(l.bin, args...)
+	cmd.Env = append(append(os.Environ(), "FRIDE_HOME="+l.home, "FRIDE_PORT="+fmt.Sprint(l.f.port)), l.env...)
+	cmd.Stdin = strings.NewReader(answers)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// The same from a terminal: the questions of `fride bucket new`, a task in the
+// bucket, sleep, and deleting it by its name.
+func TestBucketCommands(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the binary and starts several servers")
+	}
+	t.Parallel()
+	l := newLab(t, time.Hour)
+	l.forge.AddToken("made-on-its-page", time.Now().Add(5*24*time.Hour))
+	confirm := func(stop chan struct{}) { // you, at the server's page
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(50 * time.Millisecond):
+				l.forge.ConfirmAny(2 * time.Second)
+			}
+		}
+	}
+	must := func(answers string, args ...string) string {
+		t.Helper()
+		out, err := l.fride(answers, args...)
+		if err != nil {
+			t.Fatalf("fride %v: %v\n%s%s", args, err, out, l.f.logs())
+		}
+		return out
+	}
+	have := func(out string, want ...string) {
+		t.Helper()
+		for _, w := range want {
+			if !strings.Contains(out, w) {
+				t.Errorf("no %q in:\n%s", w, out)
+			}
+		}
+	}
+
+	// Broken off at the end: nothing is left.
+	stop := make(chan struct{})
+	go confirm(stop)
+	out, err := l.fride("Work\ngitlab\n"+l.host+"\ncode\n\n\n1\nn\n", "bucket", "new", "--no-wall")
+	if err == nil {
+		t.Errorf("made without a yes:\n%s", out)
+	}
+	have(out, "Enter  ", "Signed in at "+l.host+" as jane", "team/app", "can be read and pushed to", "commits are made by", "not isolated", "nothing was made")
+	if left, _ := filepath.Glob(filepath.Join(l.home, "buckets", "[a-z]*")); len(left) != 0 {
+		t.Errorf("left behind: %v", left)
+	}
+	// The email is never this computer's, and never missing.
+	if out, err := l.fride("", "bucket", "new", "x", "--no-wall", "--login", "none", "--commit-name", "Jane", "--yes"); err == nil || strings.Contains(out, "computer@example.com") {
+		t.Errorf("without an email: %v\n%s", err, out)
+	}
+
+	have(must("\n\n\n\n", "bucket", "new", "Work", "--no-wall", "--login", "gitlab", "--host", l.host, "--code", "--repo", l.address),
+		"The bucket work is made", "It is awake")
+	close(stop)
+	l.f.awake("work")
+	have(must("", "bucket"), "work", "awake", "not isolated", "default")
+	have(must("", "task", "new", "In a bucket", "--bucket", "work", "--agent", "claude"), "the task in-a-bucket is in the bucket work")
+	if out := must("", "task", "ls"); strings.Contains(out, "in-a-bucket") {
+		t.Errorf("default has the bucket's task:\n%s", out)
+	}
+	must("", "task", "new", "To move", "app", "--agent", "claude")
+	have(must("", "task", "move", "to-move", "@work", "--no-agent"), "is now on @work", "the agent's conversation stays in the copy")
+
+	// An access token in place of the first login, and one the server refuses.
+	if out, err := l.fride("t\nwrong\n", "bucket", "sign-in", "work"); err == nil || strings.Contains(out, "is signed in") {
+		t.Errorf("signed in with a wrong token: %v\n%s", err, out)
+	}
+	have(must("t\nmade-on-its-page\n", "bucket", "sign-in", "work"), "Work is signed in")
+	have(must("", "bucket", "list"), "ends in 4 days")
+
+	have(must("", "bucket", "stop", "work"), "Work is asleep")
+	if out, err := l.fride("Wrok\n", "bucket", "delete", "work"); err == nil {
+		t.Errorf("deleted by a wrong name:\n%s", out)
+	}
+	out = must("Work\n", "bucket", "delete", "work")
+	have(out, "2 task(s)", "fride bucket restore ")
+	entry := strings.TrimSpace(out[strings.LastIndex(out, " ")+1:])
+	have(must("", "bucket", "list"), "deleted: Work")
+	have(must("", "bucket", "restore", entry), "Work is back, asleep")
+	have(must("", "bucket", "start", "work"), "Work is awake")
 }

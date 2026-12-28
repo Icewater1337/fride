@@ -980,6 +980,10 @@ func (s *Server) handleTask(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		res, err := s.moveTask(t, req.To, req.moveOptions)
+		if errors.As(err, new(noCopyError)) { // moving without one is asked apart
+			writeJSON(w, 409, map[string]any{"error": err.Error(), "noCopy": true})
+			return
+		}
 		if err != nil {
 			writeErr(w, 400, err)
 			return

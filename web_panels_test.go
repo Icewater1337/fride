@@ -17,25 +17,30 @@ func TestInlineWidgetMountedDetachedIsAnswered(t *testing.T) {
 	script := `
 const vm = require('vm');
 const assert = require('assert');
-const src = require('fs').readFileSync('web/panels.js', 'utf8');
-const mkEl = tag => ({ tag, children: [], classList: { add() {}, remove() {} }, setAttribute() {},
+const read = f => require('fs').readFileSync('web/' + f, 'utf8');
+const src = read('panels.js');
+const mkEl = tag => ({ tag, children: [], dataset: {}, classList: { add() {}, remove() {} }, setAttribute() {}, addEventListener() {},
   appendChild(c) { this.children.push(c); c.parent = this; },
   contains(c) { for (; c; c = c.parent) if (c === this) return true; return false; } });
 let onMessage;
 const fetched = [];
+const nav = mkEl('nav');
+const panelsAt = { '/api/panels': ['mine'], '/api/node/%40work/panels': ['board'], '/api/node/%40private/panels': ['secret'] };
 const sandbox = {
   console, location: { origin: 'http://x' }, JSON, String, Error,
   window: { addEventListener(t, f) { if (t === 'message') onMessage = f; } },
-  document: { documentElement: {} },
+  document: { documentElement: {}, addEventListener() {}, createTextNode: () => mkEl('#text') },
   getComputedStyle: () => ({ getPropertyValue: () => '' }), activeTheme: () => 'dark',
   MutationObserver: class { observe() {} }, matchMedia: () => ({ addEventListener() {} }),
   setInterval: () => 0, clearInterval() {},
   el: (tag, cls) => mkEl(tag), icon: () => mkEl('i'),
-  api: { get: async () => ({ panels: [] }), post: async () => ({}) },
+  $: () => nav, isLocal: n => !n, nodeBase: n => n ? '/api/node/' + encodeURIComponent(n) : '/api',
+  api: { get: async p => ({ panels: (panelsAt[p] || []).map(id => ({ id, title: id })) }), post: async () => ({}) },
   fetch: async (path, init) => { fetched.push([init.method, path, init.headers['X-Fride-Panel']]); return { ok: true, text: async () => '{"n":1}' }; },
 };
 vm.createContext(sandbox);
-vm.runInContext(src + '\n;globalThis.mountPanel = mountPanel; globalThis.unmountFrames = unmountFrames; globalThis.sendPanelTheme = sendPanelTheme; globalThis.panelsUI = panelsUI; globalThis.pollTopics = pollTopics;', sandbox);
+vm.runInContext(read('buckets.js') + '\n;globalThis.buckets = buckets;', sandbox);
+vm.runInContext(src + '\n;globalThis.loadPanels = loadPanels; globalThis.mountPanel = mountPanel; globalThis.unmountFrames = unmountFrames; globalThis.sendPanelTheme = sendPanelTheme; globalThis.panelsUI = panelsUI; globalThis.pollTopics = pollTopics;', sandbox);
 (async () => {
   const row = mkEl('div');                            // not in the document yet
   const frame = sandbox.mountPanel(row, 'inline-7', '<p>hi</p>', 'inline-frame');
@@ -65,6 +70,14 @@ vm.runInContext(src + '\n;globalThis.mountPanel = mountPanel; globalThis.unmount
     ['GET', '/api/tasks', 'inline-7'], ['GET', '/api/node/%40work/tasks', '@work/board']]);
   await onMessage({ source: there, data: { fride: 1, id: 8, op: 'api', method: 'GET', path: '/api/../../private/tasks' } });
   assert.strictEqual(got.at(-1).ok, false, 'a path upwards is refused');
+  // The tabs: those of awake buckets, and only the shown bucket's.
+  sandbox.buckets.list = [{ id: 'default', state: 'awake', label: 'default' }, { id: 'work', state: 'awake', label: 'Work' }, { id: 'private', state: 'asleep', label: 'Private' }];
+  const tabs = () => sandbox.panelsUI.list.map(p => p.node + '/' + p.id).join(' ');
+  await sandbox.loadPanels();
+  assert.strictEqual(tabs(), '/mine @work/board');
+  sandbox.buckets.show = 'work';
+  await sandbox.loadPanels();
+  assert.strictEqual(tabs(), '@work/board');
   sandbox.unmountFrames(row);
   assert.strictEqual(sandbox.panelsUI.frames.length, 0, 'unmount drops the frame');
   assert.strictEqual(sandbox.panelsUI.subs.size, 0, 'and its subscriptions');

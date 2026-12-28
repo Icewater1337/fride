@@ -292,12 +292,12 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 
 /* ---------------------------------------------------------------- form controls */
 
-input[type=text], input:not([type]), select, textarea {
+input[type=text], input[type=password], input:not([type]), select, textarea {
   font: inherit; font-size: 13px; color: var(--fg);
   background: var(--bg2); border: 1px solid var(--line-strong); border-radius: var(--radius-sm);
   transition: border-color .12s, box-shadow .12s;
 }
-input[type=text], input:not([type]) { height: 32px; padding: 0 10px; }
+input[type=text], input[type=password], input:not([type]) { height: 32px; padding: 0 10px; }
 select {
   height: 30px; padding: 0 28px 0 9px; cursor: pointer;
   appearance: none; -webkit-appearance: none;
@@ -305,7 +305,7 @@ select {
   background-repeat: no-repeat; background-position: right 7px center; background-size: 14px;
 }
 textarea { padding: 8px 10px; line-height: 1.5; }
-input[type=text]:focus, input:not([type]):focus, select:focus, textarea:focus {
+input[type=text]:focus, input[type=password]:focus, input:not([type]):focus, select:focus, textarea:focus {
   outline: none; border-color: var(--accent); box-shadow: var(--ring);
 }
 input::placeholder, textarea::placeholder { color: var(--faint); }
@@ -505,6 +505,63 @@ main { flex: 1; min-height: 0; display: flex; }
 .bdot[data-color=pink] { --c: #d6409f; }
 .bdot[data-color=gray] { --c: #8b8d98; }
 .card.asleep, .rail-item.asleep { opacity: .65; }
+
+/* the bucket switcher, the Buckets page and its dialogs (bucket-ui.js) */
+.bucket-pick { height: 28px; padding: 0 9px; font-size: 12.5px; flex: none; max-width: 190px; }
+.bucket-pick .lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bucket-pick.on { color: var(--fg); background: var(--bg4); }
+.segmented .bdot { margin-right: 6px; }
+.talk-pick:has(.segmented:not(.hidden)) { margin-bottom: 10px; overflow-x: auto; }
+#orch.asleep .orch-bar, #orch.asleep .orch-compose { opacity: .5; pointer-events: none; }
+.bucket-list { display: flex; flex-direction: column; gap: 8px; }
+.bucket-row {
+  display: flex; align-items: flex-start; gap: 14px; padding: 12px 14px; background: var(--bg2);
+  border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-sm);
+}
+.bucket-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.bucket-name { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 14px; }
+.bucket-main .hint { overflow-wrap: anywhere; }
+.bucket-login { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; font-size: 12.5px; }
+.bucket-login .i { width: 13px; height: 13px; color: var(--faint); }
+.bucket-warn { color: var(--amber); }
+.bucket-acts { display: flex; gap: 6px; flex: none; }
+.colorpick { display: flex; gap: 4px; margin-top: 10px; }
+.colorbtn { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 7px; border: 1px solid transparent; background: none; cursor: pointer; }
+.colorbtn:hover { background: var(--bg3); }
+.colorbtn.on { border-color: var(--accent); }
+.colorbtn .bdot { width: 14px; height: 14px; border-radius: 4px; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.signin { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
+.signin .field { width: 100%; margin: 0; }
+.signin input[type=password] { width: 100%; }
+.signin p { margin: 0; }
+.signin .warn { align-self: stretch; display: flex; flex-direction: column; gap: 6px; }
+.signin-box {
+  align-self: stretch; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 16px;
+  border: 1px solid var(--accent-line); background: var(--accent-soft); border-radius: var(--radius);
+}
+.signin-code { font-size: 24px; font-weight: 650; letter-spacing: .08em; user-select: all; }
+.signin-open {
+  display: inline-flex; align-items: center; height: 32px; padding: 0 14px; border-radius: var(--radius-sm);
+  background: var(--accent); color: var(--on-accent); font-size: 13px; font-weight: 550; text-decoration: none;
+}
+.signed-in { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.signed-in > .i { color: var(--green); width: 16px; height: 16px; }
+.repo-reach { max-height: 180px; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 6px 10px; margin-top: 8px; }
+.repo-reach .checkline { margin: 3px 0; }
+.repo-search { width: 100%; }
+.repo-chosen { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.place-needs { color: var(--amber); }
+.check-line { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; margin: 5px 0; overflow-wrap: anywhere; }
+.check-line .i { width: 15px; height: 15px; flex: none; margin-top: 2px; color: var(--green); }
+.check-line.amber .i { color: var(--amber); }
+.check-line.bad .i, .check-line.bad { color: var(--red); }
+.bmove-tasks { max-height: 220px; overflow: auto; }
+.bmove-tasks .checkline { margin: 4px 0; }
+.bmove-what { display: flex; flex-direction: column; gap: 6px; margin: 12px 0; }
+.pop-error { padding: 0 22px; white-space: pre-line; }
+.warn.soft { color: var(--fg); }
+@media (max-width: 640px) { .two { grid-template-columns: 1fr; } .bucket-row { flex-direction: column; } }
 .pill.followups { color: var(--accent-fg); border-color: var(--accent-line); border-style: dashed; }
 .pill.amber { color: var(--amber); border-color: var(--amber-line); background: var(--amber-soft); }
 

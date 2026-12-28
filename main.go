@@ -81,6 +81,7 @@ the stack. How the stack runs is described in config.json (see SETUP.md).
        [--branch <name>]
        [--git-identity <id|none>]       who it commits and pushes as (default: the
                                         identity of the first repo's host, else git.default)
+       [--bucket <bucket>]              make it in a bucket (needs a running fride serve)
   task ls                               list tasks
   task git-identity <task> <id|none>    switch identity; applies to sessions started after
   task profile <task> <name>            switch profile; applies at the next stack up
@@ -94,6 +95,10 @@ the stack. How the stack runs is described in config.json (see SETUP.md).
   task move <task> <computer> [--stack] [--no-agent]
                                         continue the task on another computer: branches,
                                         uncommitted work, decision log and conversation
+  task move <task> @<bucket> [--conversation] [--add-repos] [--stack] [--no-agent]
+                                        move it into a bucket; a copy stays 30 days.
+                                        --add-repos gives the bucket the repositories
+                                        it lacks
   task export <task> <file>            the task as one file (- for stdout): branches,
                                         uncommitted work, decision log, conversation
   task import <file> [--as <id>]        land an exported task here in a fresh workspace;
@@ -190,6 +195,16 @@ the stack. How the stack runs is described in config.json (see SETUP.md).
   git token rm <id>                     forget it
   git credential <id> get               git's credential helper for an identity; set by
                                         FrIDE in a task's environment, not run by hand
+
+  bucket [list]                         the buckets: sets of tasks with an environment,
+                                        logins and secrets of their own (docs/BUCKETS.md)
+  bucket new [<name>] [--help]          make one; it asks for the git login, who commits
+                                        there and the repositories
+  bucket start|stop <bucket>            wake it, or put it to sleep
+  bucket sign-in <bucket> [<login>]     sign in at its git server again, or at another one
+  bucket delete <bucket>                asks for its name; a copy stays 30 days
+  bucket restore <deleted>              bring a deleted one back (bucket list names it)
+                                        (all of them talk to a running fride serve)
 
   version
   update                                replace this binary with the latest release
@@ -719,7 +734,7 @@ func cmdTask(cfg *config.Config, st *store.Store, args []string) {
 	switch args[0] {
 	case "new":
 		if len(args) < 2 {
-			check(fmt.Errorf("usage: fride task new <name> [<repo>[:<baseref>]...] [--profile <name>] [--agent claude|antigravity|codex] [--branch <name>] [--git-identity <id|none>]"))
+			check(fmt.Errorf("usage: fride task new <name> [<repo>[:<baseref>]...] [--profile <name>] [--agent claude|antigravity|codex] [--branch <name>] [--git-identity <id|none>] [--bucket <bucket>]"))
 		}
 		name := args[1]
 		rest := args[2:]
@@ -727,6 +742,13 @@ func cmdTask(cfg *config.Config, st *store.Store, args []string) {
 		identity, rest := flagValue(rest, "--git-identity")
 		chosen, rest := flagValue(rest, "--agent")
 		branch, rest := flagValue(rest, "--branch")
+		if in, more := flagValue(rest, "--bucket"); in != "" && in != bucket.Default {
+			taskInBucket(in, map[string]any{"name": name, "profile": profile, "gitIdentity": identity,
+				"agent": chosen, "branch": branch}, more)
+			return
+		} else {
+			rest = more
+		}
 		if chosen == "" {
 			// The one the last task used, so the CLI and the New task dialog
 			// remember the same choice.

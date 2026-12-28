@@ -608,7 +608,7 @@ func (s *Server) moveTask(t *store.Task, to string, opt moveOptions) (map[string
 		}
 		if err != nil {
 			_ = p.abortImport(t.Slug, nil)
-			return nil, fmt.Errorf("keeping a copy: %w", err)
+			return nil, noCopyError{err}
 		}
 	}
 	// From here on a failure must put the task back the way it was.
@@ -677,6 +677,9 @@ func (s *Server) moveTask(t *store.Task, to string, opt moveOptions) (map[string
 	_ = stack.FreeK(s.cfg, t.Slug)
 	if err := s.st.Delete(t.Slug); err != nil {
 		log.Printf("move %s: forgetting the task: %v", t.Slug, err)
+	}
+	if into != "" {
+		s.boardOf(into) // with the task on it
 	}
 	log.Printf("move %s: now on %s (%s)", t.Slug, to, m.Summary())
 	return map[string]any{"node": to, "slug": t.Slug, "notes": notes, "moved": m.Summary()}, nil

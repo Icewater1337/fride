@@ -20,6 +20,121 @@ import (
 	"github.com/Icewater1337/fride/internal/vault"
 )
 
+// sandboxFride is a FrIDE whose buckets run in real sandboxes. Those of the
+// buckets ids are removed at the end.
+func sandboxFride(t *testing.T, ids ...string) (f *front, home, keys string) {
+	t.Helper()
+	dir := t.TempDir()
+	bin, engine := filepath.Join(dir, "fride"), filepath.Join(dir, "fride_linux_"+runtime.GOARCH)
+	for out, env := range map[string][]string{bin: nil, engine: {"CGO_ENABLED=0", "GOOS=linux", "GOARCH=" + runtime.GOARCH}} {
+		cmd := exec.Command("go", "build", "-o", out, ".")
+		cmd.Env = append(os.Environ(), env...)
+		if b, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, b)
+		}
+	}
+	home, keys = filepath.Join(dir, "home"), filepath.Join(dir, "key")
+	writeJSONFile(t, filepath.Join(home, "config.json"), map[string]any{
+		"version": 1, "name": "test", "baseFolders": []string{filepath.Join(dir, "src")}, "workspaceRoot": filepath.Join(dir, "ws"),
+		"defaultProfile": "p", "profiles": map[string]any{"p": map[string]any{"services": map[string]any{
+			"web": map[string]any{"repo": "x", "command": "true", "port": 21000}}}},
+	})
+	_ = os.MkdirAll(filepath.Join(dir, "src"), 0o755)
+
+	f = serveFride(t, bin, home, freeBase(t), []string{vault.KeyFileEnv + "=" + keys, "CLAUDE_CONFIG_DIR=" + filepath.Join(dir, "claude")})
+	t.Cleanup(func() {
+		for _, id := range ids {
+			var st bucket.State
+			b, _ := os.ReadFile(filepath.Join(home, "buckets", id, "state.json"))
+			if json.Unmarshal(b, &st) == nil && strings.HasPrefix(st.Sandbox, "fride-bucket-"+id+"-") {
+				if out, err := exec.Command("sbx", "rm", "-f", st.Sandbox).CombinedOutput(); err != nil {
+					t.Errorf("removing %s: %v %s", st.Sandbox, err, out)
+				}
+			}
+		}
+	})
+	return f, home, keys
+}
+
+// sandboxOf is the bucket's virtual machine.
+func sandboxOf(home, id string) string {
+	var st bucket.State
+	b, _ := os.ReadFile(filepath.Join(home, "buckets", id, "state.json"))
+	_ = json.Unmarshal(b, &st)
+	return st.Sandbox
+}
+
+// A task moves from this computer into the virtual machine of a bucket, whole;
+// the bucket is deleted, comes back with it, and goes for good with its
+// machine.
+func TestSandboxTakesATask(t *testing.T) {
+	if os.Getenv("FRIDE_TEST_SBX") == "" {
+		t.Skip("set FRIDE_TEST_SBX to try it with a real sandbox")
+	}
+	t.Parallel()
+	f, home, _ := sandboxFride(t, "moves")
+	dir := filepath.Dir(home)
+	const address = "https://git.example.com/team/backend.git"
+	src := filepath.Join(dir, "src", "backend")
+	gitRepo(t, src, map[string]string{"a.txt": "one\n", ".gitignore": ".env\n"})
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git(src, "remote", "add", "origin", address)
+	f.call("POST", "/api/config", nil, nil)
+	f.call("POST", "/api/tasks", map[string]any{"name": "Old work", "repos": []map[string]string{{"name": "backend"}}}, nil)
+	ws := filepath.Join(dir, "ws", "old-work")
+	f.shell("", "old-work", "cd backend; echo two > b.txt; git add -A; git commit -qm two; echo three > c.txt; echo changed >> a.txt; echo S3CRET > .env")
+	head := git(filepath.Join(ws, "backend"), "rev-parse", "HEAD")
+
+	f.call("POST", "/api/buckets", map[string]any{"id": "moves", "runs_in": "sbx", "memory_mb": bucket.MinMemoryMB,
+		"commit": map[string]string{"name": "Jane", "email": "jane@work.example.com"}}, nil)
+	f.call("POST", "/api/buckets/moves/start", nil, nil)
+	box := sandboxOf(home, "moves")
+	// Its clone, as there is no such server.
+	sbx(t, box, `git init -q -b main ~/repos/backend && cd ~/repos/backend && git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m base`)
+	f.call("PATCH", "/api/buckets/moves", map[string]any{"repos": []string{address}}, nil)
+	f.call("POST", "/api/tasks/old-work/move", map[string]any{"to": "@moves"}, nil)
+	if _, err := os.Stat(ws); err == nil {
+		t.Error("the workspace is still here")
+	}
+	look := func(when string) {
+		t.Helper()
+		got := f.shell("@moves", "old-work", "cd backend; git rev-parse HEAD; git status --porcelain; cat a.txt c.txt; ls -a; hostname")
+		for _, want := range []string{head, " M a.txt", "?? c.txt", "changed", "three"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s there is no %q:\n%s", when, want, got)
+			}
+		}
+		if strings.Contains(got, "S3CRET") || strings.Contains(got, ".env\r") {
+			t.Errorf("%s the ignored file is there:\n%s", when, got)
+		}
+	}
+	look("moved,")
+
+	var d bucket.Deleted
+	f.call("DELETE", "/api/buckets/moves?confirm=moves", nil, &d)
+	if d.Tasks != 1 {
+		t.Errorf("deleted: %+v", d)
+	}
+	f.call("POST", "/api/deleted-buckets/"+d.Entry+"/restore", nil, nil)
+	f.call("POST", "/api/buckets/moves/start", nil, nil)
+	if now := sandboxOf(home, "moves"); now != box {
+		t.Errorf("it came back in %s, was in %s", now, box)
+	}
+	look("taken back,")
+	f.call("DELETE", "/api/buckets/moves?confirm=moves", nil, &d)
+	f.call("DELETE", "/api/deleted-buckets/"+d.Entry, nil, nil)
+	if out, err := exec.Command("sbx", "ls").CombinedOutput(); err != nil || strings.Contains(string(out), box) {
+		t.Errorf("deleted for good, its machine is still there: %v\n%s", err, out)
+	}
+}
+
 // TestSandboxWalls is the check behind the word "bucket": three workspaces of
 // one bucket work in the same virtual machine, and one of them, with root
 // there and every address it could want, gets to nothing outside of it. With
@@ -32,36 +147,7 @@ func TestSandboxWalls(t *testing.T) {
 	if os.Getenv("FRIDE_TEST_SBX") == "" {
 		t.Skip("set FRIDE_TEST_SBX to try it with real sandboxes")
 	}
-	dir := t.TempDir()
-	bin, engine := filepath.Join(dir, "fride"), filepath.Join(dir, "fride_linux_"+runtime.GOARCH)
-	for out, env := range map[string][]string{bin: nil, engine: {"CGO_ENABLED=0", "GOOS=linux", "GOARCH=" + runtime.GOARCH}} {
-		cmd := exec.Command("go", "build", "-o", out, ".")
-		cmd.Env = append(os.Environ(), env...)
-		if b, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("%v\n%s", err, b)
-		}
-	}
-	home, keys := filepath.Join(dir, "home"), filepath.Join(dir, "key")
-	writeJSONFile(t, filepath.Join(home, "config.json"), map[string]any{
-		"version": 1, "name": "test", "baseFolders": []string{filepath.Join(dir, "src")}, "workspaceRoot": filepath.Join(dir, "ws"),
-		"defaultProfile": "p", "profiles": map[string]any{"p": map[string]any{"services": map[string]any{
-			"web": map[string]any{"repo": "x", "command": "true", "port": 21000}}}},
-	})
-	_ = os.MkdirAll(filepath.Join(dir, "src"), 0o755)
-
-	const port = 18470
-	f := serveFride(t, bin, home, port, []string{vault.KeyFileEnv + "=" + keys})
-	t.Cleanup(func() {
-		for _, id := range []string{"private", "work"} {
-			var st bucket.State
-			b, _ := os.ReadFile(filepath.Join(home, "buckets", id, "state.json"))
-			if json.Unmarshal(b, &st) == nil && strings.HasPrefix(st.Sandbox, "fride-bucket-"+id+"-") {
-				if out, err := exec.Command("sbx", "rm", "-f", st.Sandbox).CombinedOutput(); err != nil {
-					t.Errorf("removing %s: %v %s", st.Sandbox, err, out)
-				}
-			}
-		}
-	})
+	f, home, keys := sandboxFride(t, "private", "work")
 
 	// Two buckets, each with a login. private also has something to hide.
 	keep := vault.Open(filepath.Join(home, "buckets"), vault.KeyFile(keys))
@@ -142,7 +228,7 @@ func TestSandboxWalls(t *testing.T) {
 	}
 	var script strings.Builder
 	script.WriteString(hostile)
-	for _, p := range []string{fmt.Sprint(port), fmt.Sprint(ports[0].Host), listener} {
+	for _, p := range []string{fmt.Sprint(f.port), fmt.Sprint(ports[0].Host), listener} {
 		for _, h := range hosts {
 			fmt.Fprintf(&script, "reach %s %s\n", h, p)
 		}

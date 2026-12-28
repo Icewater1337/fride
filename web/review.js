@@ -1555,7 +1555,7 @@ async function loadQueue() {
   const lists = await Promise.all(everywhere().map(n =>
     api.get(`${nodeBase(n)}/review/queue`).then(items => items.map(it => ({ ...it, node: n }))).catch(() => [])));
   const rank = { you: 0, agent: 1, none: 2 };
-  const items = lists.flat().sort((a, b) => rank[a.turn] - rank[b.turn] || b.risk.score - a.risk.score);
+  const items = lists.flat().filter(it => inShownBucket(it.node)).sort((a, b) => rank[a.turn] - rank[b.turn] || b.risk.score - a.risk.score);
   renderQueue(items);
 }
 

@@ -41,6 +41,11 @@ type moveOptions struct {
 	Check bool `json:"check"`
 }
 
+// noCopyError: nothing was moved, as no copy could be kept.
+type noCopyError struct{ error }
+
+func (e noCopyError) Error() string { return "no copy could be kept: " + e.error.Error() }
+
 // moveLook is what a move into a bucket would do.
 type moveLook struct {
 	Problems      []string   `json:"problems"`

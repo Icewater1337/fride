@@ -785,6 +785,10 @@ func (s *Server) deleteBucket(w http.ResponseWriter, r *http.Request, v bucketVi
 			logins[id] = l
 		}
 	}
+	s.boardOf(v.ID) // what it holds now, for the trash to say
+	if n, ok := s.findBucket(v.ID); ok {
+		v = n
+	}
 	d, err := s.buckets.m.Delete(v.ID, v.Tasks)
 	if err != nil {
 		writeErr(w, 500, err)

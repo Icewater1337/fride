@@ -43,7 +43,10 @@ type Server struct {
 	Pushes  []string // "token owner/name", accepted ones
 }
 
-type grant struct{ user, state string }
+type grant struct {
+	user, state string
+	made        time.Time
+}
 
 type token struct {
 	user    string
@@ -85,6 +88,17 @@ func (s *Server) Confirm(code string, yes bool) bool {
 		}
 	}
 	return false
+}
+
+// ConfirmAny is Confirm for every code that could be read for that long.
+func (s *Server) ConfirmAny(after time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, g := range s.grants {
+		if g.state == "" && time.Since(g.made) > after {
+			g.state = "yes"
+		}
+	}
 }
 
 // Counts are what happened so far.
@@ -155,7 +169,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.grants = map[string]*grant{}
 		}
 		device, user := random("dev"), strings.ToUpper(random("")[:4]+"-"+random("")[:4])
-		s.grants[device] = &grant{user: user}
+		s.grants[device] = &grant{user: user, made: time.Now()}
 		reply(w, 200, map[string]any{"device_code": device, "user_code": user, "expires_in": 900, "interval": 1,
 			"verification_uri": "http://" + r.Host + "/device"})
 	case p == "/login/oauth/access_token", p == "/oauth/token" && r.FormValue("grant_type") != "refresh_token":

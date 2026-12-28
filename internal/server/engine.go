@@ -465,6 +465,7 @@ func (s *Server) cloneRepos() {
 	b := e.bucket
 	var todo []*engineRepo
 	names := map[string]bool{}
+	unknown := false // a checkout that came some other way
 	for _, u := range b.Repos {
 		name, err := bucket.RepoName(u)
 		if err != nil {
@@ -478,6 +479,8 @@ func (s *Server) cloneRepos() {
 		r := &engineRepo{Name: name, URL: u, State: cloning}
 		if _, err := os.Stat(filepath.Join(e.repos, name, ".git")); err == nil {
 			r.State = cloneReady
+			_, ok := s.cfg.Repo(name)
+			unknown = unknown || !ok
 		} else {
 			todo = append(todo, r)
 		}
@@ -487,6 +490,11 @@ func (s *Server) cloneRepos() {
 		if !names[name] {
 			delete(e.clones, name) // no longer the bucket's; the checkout stays
 		}
+	}
+	if unknown {
+		s.settingsMu.Lock()
+		s.cfg.Reload()
+		s.settingsMu.Unlock()
 	}
 	e.mu.Unlock()
 

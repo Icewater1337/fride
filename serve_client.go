@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -76,11 +77,12 @@ func serverCall(method, path string, in, out any, timeout time.Duration) error {
 		var e struct {
 			Error string `json:"error"`
 		}
-		_ = json.NewDecoder(res.Body).Decode(&e)
+		raw, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+		_ = json.Unmarshal(raw, &e)
 		if e.Error == "" {
 			return &serverError{status: res.StatusCode, bare: true, text: res.Status}
 		}
-		return &serverError{status: res.StatusCode, text: e.Error}
+		return &serverError{status: res.StatusCode, text: e.Error, raw: raw}
 	}
 	if out != nil {
 		return json.NewDecoder(res.Body).Decode(out)
@@ -106,9 +108,18 @@ type serverError struct {
 	status int
 	bare   bool
 	text   string
+	raw    []byte
 }
 
 func (e *serverError) Error() string { return e.text }
+
+// replyBody decodes what an error reply holds beside its error into out.
+func replyBody(err error, out any) {
+	var e *serverError
+	if errors.As(err, &e) && len(e.raw) > 0 {
+		_ = json.Unmarshal(e.raw, out)
+	}
+}
 
 // replyStatus is the status of an error reply and whether it was bare; 0 for
 // an error that is not a reply.

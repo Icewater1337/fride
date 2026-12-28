@@ -3,8 +3,10 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/Icewater1337/fride/internal/bucket"
 	"github.com/Icewater1337/fride/internal/config"
@@ -53,11 +55,39 @@ func tokenCommand(exe, stateDir string) func(bucketID, login string) string {
 }
 
 func cmdBucket(cfg *config.Config, args []string) {
-	usage := errors.New("usage: fride bucket token --home <dir> <bucket> <login>")
+	usage := errors.New("usage: fride bucket list | new | start <bucket> | stop <bucket> | sign-in <bucket> [<login>] | delete <bucket> | restore <deleted>")
 	if len(args) == 0 {
-		check(usage)
+		args = []string{"list"}
+	}
+	one := func(rest []string) string {
+		if len(rest) != 1 || strings.HasPrefix(rest[0], "-") {
+			check(usage)
+		}
+		return rest[0]
 	}
 	switch args[0] {
+	case "list", "ls":
+		bucketLs(os.Stdout)
+	case "new":
+		bucketNew(args[1:])
+	case "start", "stop":
+		id := one(args[1:])
+		var b bucketInfo
+		check(serverCall("POST", "/api/buckets/"+url.PathEscape(id)+"/"+args[0], nil, &b, 10*time.Minute))
+		fmt.Printf("%s is %s\n", b.Label, b.State)
+	case "sign-in":
+		rest, login := args[1:], ""
+		if len(rest) == 2 {
+			rest, login = rest[:1], rest[1]
+		}
+		bucketSignIn(one(rest), login)
+	case "delete", "rm":
+		confirm, rest := flagValue(args[1:], "--confirm")
+		bucketRm(one(rest), confirm)
+	case "restore":
+		var b bucketInfo
+		check(serverCall("POST", "/api/deleted-buckets/"+url.PathEscape(one(args[1:]))+"/restore", nil, &b, time.Minute))
+		fmt.Printf("%s is back, asleep. Its logins are not kept: fride bucket sign-in %s\n", b.Label, b.ID)
 	case "token": // internal: tokenCommand
 		home, rest := flagValue(args[1:], "--home")
 		if home == "" || len(rest) != 2 || !bucket.ValidID(rest[0]) || !settings.ValidGitID(rest[1]) {
