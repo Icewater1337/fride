@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Orchestrator: a Codex or Antigravity task that keeps working is no longer
+  reported stalled 20 minutes after the first look, and its inbox thread keeps
+  getting progress notes. Without a transcript to follow, screen activity now
+  counts as activity (#380).
 - Shared files (`share`): a key a profile's service sets in the file
   (`services.*.files`, such as `PORT`) is no longer merged, so one task's port
   no longer reaches the main checkout and the other workspaces, and a key the
