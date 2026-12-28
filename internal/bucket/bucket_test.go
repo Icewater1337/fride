@@ -31,9 +31,15 @@ func TestValidate(t *testing.T) {
 		"unknown place":  {func(b *Bucket) { b.RunsIn = "moon" }, "runs_in"},
 		"color":          {func(b *Bucket) { b.Color = "url(x)" }, "color"},
 		"title lines":    {func(b *Bucket) { b.Title = "a\nb" }, "title"},
-		"two logins":     {func(b *Bucket) { b.Git.Identities = []Identity{login("gh", "github", "github.com"), login("gl", "gitlab", "git.example.com")} }, ""},
-		"two for a host": {func(b *Bucket) { b.Git.Identities = []Identity{login("a", "github", "github.com"), login("b", "github", "GitHub.com:443")} }, "one login per server"},
-		"same id":        {func(b *Bucket) { b.Git.Identities = []Identity{login("a", "github", "github.com"), login("a", "gitlab", "gitlab.com")} }, "used twice"},
+		"two logins": {func(b *Bucket) {
+			b.Git.Identities = []Identity{login("gh", "github", "github.com"), login("gl", "gitlab", "git.example.com")}
+		}, ""},
+		"two for a host": {func(b *Bucket) {
+			b.Git.Identities = []Identity{login("a", "github", "github.com"), login("b", "github", "GitHub.com:443")}
+		}, "one login per server"},
+		"same id": {func(b *Bucket) {
+			b.Git.Identities = []Identity{login("a", "github", "github.com"), login("a", "gitlab", "gitlab.com")}
+		}, "used twice"},
 		"login unnamed": {func(b *Bucket) {
 			l := login("a", "github", "github.com")
 			l.Email = ""

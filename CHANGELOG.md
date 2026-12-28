@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Buckets, the level above workspaces ([docs/BUCKETS.md](docs/BUCKETS.md)):
+  "private", "work", each with its own environment, repositories, commit
+  identity and logins, all in one window. Everything there is now is in the
+  bucket `default`, which is this FrIDE itself; updating moves and converts
+  nothing, and the previous release still starts on the same folder.
 - Orchestrator: a Codex or Antigravity task that keeps working is no longer
   reported stalled 20 minutes after the first look, and its inbox thread keeps
   getting progress notes. Without a transcript to follow, screen activity now

@@ -89,7 +89,7 @@ const sandbox = {
   document: { createTextNode: () => elem },
   $: s => s === '#repo-picker' ? picker : elem, el: (t, c, text) => ({ text, appendChild() {}, addEventListener() {}, classList: elem, dataset: {}, options: [], contains: () => false, setAttribute() {} }),
   nodeBase: n => '/' + n, renderModePicker() {}, updateSlugPreview() {}, renderAgentPicker() {},
-  renderGitPicker() {}, suggestGit() {}, agentInfo: () => ({ installed: true }),
+  renderGitPicker() {}, suggestGit() {}, wake: async () => {}, agentInfo: () => ({ installed: true }),
   api: { get(url) { return new Promise(res => pending.push({ url, res })); } },
 };
 vm.createContext(sandbox);

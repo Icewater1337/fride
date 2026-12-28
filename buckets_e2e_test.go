@@ -128,25 +128,30 @@ func (f *front) shell(at, slug, command string) string {
 		ID string `json:"id"`
 	}
 	f.call("POST", base+"/tasks/"+slug+"/terminals", map[string]string{"kind": "shell"}, &sess)
-	ctx, cancel := context.WithTimeout(f.t.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(f.t.Context(), 30*time.Second)
 	defer cancel()
-	ws, _, err := websocket.Dial(ctx, fmt.Sprintf("ws://127.0.0.1:%d/ws/term?node=%s&id=%s", f.port, at, sess.ID),
-		&websocket.DialOptions{HTTPHeader: http.Header{"Origin": {fmt.Sprintf("http://127.0.0.1:%d", f.port)}}})
-	if err != nil {
-		f.t.Fatalf("terminal of %s at %q: %v%s", slug, at, err, f.logs())
-	}
-	defer func() { _ = ws.CloseNow() }()
-	ws.SetReadLimit(-1)
-	_ = wsjson.Write(ctx, ws, map[string]string{"type": "data", "data": command + "; echo done-$((40+2))\n"})
-	var seen strings.Builder
-	for !strings.Contains(seen.String(), "done-42") {
-		_, msg, err := ws.Read(ctx)
+	seen := ""
+	// A viewer that falls behind is cut off (term.publish) and connects again,
+	// which starts with everything the terminal has shown.
+	for try := 0; !strings.Contains(seen, "done-42"); try++ {
+		ws, _, err := websocket.Dial(ctx, fmt.Sprintf("ws://127.0.0.1:%d/ws/term?node=%s&id=%s", f.port, at, sess.ID),
+			&websocket.DialOptions{HTTPHeader: http.Header{"Origin": {fmt.Sprintf("http://127.0.0.1:%d", f.port)}}})
 		if err != nil {
-			f.t.Fatalf("terminal of %s at %q: %v\n%q%s", slug, at, err, seen.String(), f.logs())
+			f.t.Fatalf("terminal of %s at %q: %v\n%q%s", slug, at, err, seen, f.logs())
 		}
-		seen.Write(msg)
+		ws.SetReadLimit(-1)
+		if try == 0 {
+			_ = wsjson.Write(ctx, ws, map[string]string{"type": "data", "data": command + "; echo done-$((40+2))\n"})
+		}
+		seen = ""
+		for err == nil && !strings.Contains(seen, "done-42") {
+			var msg []byte
+			_, msg, err = ws.Read(ctx)
+			seen += string(msg)
+		}
+		_ = ws.CloseNow()
 	}
-	return seen.String()
+	return seen
 }
 
 type bucketState struct {
@@ -233,7 +238,8 @@ func TestBucketsSideBySide(t *testing.T) {
 	if err := os.WriteFile(gitconfig, []byte("[user]\n\tname = This Computer\n\temail = computer@example.com\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	env := []string{"GIT_CONFIG_GLOBAL=" + gitconfig, "TOKEN_FROM_THE_SHELL=t0p-s3cret"}
+	// A plain shell: the one of whoever runs the test has settings of its own.
+	env := []string{"GIT_CONFIG_GLOBAL=" + gitconfig, "TOKEN_FROM_THE_SHELL=t0p-s3cret", "SHELL=/bin/sh"}
 	port := freeBase(t, base)
 	f := serveFride(t, bin, home, port, env)
 
@@ -392,6 +398,16 @@ func TestBucketsSideBySide(t *testing.T) {
 			prefix = "/api/node/" + at + "/tasks"
 		}
 		f.call("POST", prefix+"/fix-login/stack/down", nil, nil)
+	}
+}
+
+// eventually waits for something that happens beside the requests.
+func eventually(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(15 * time.Second); !ok(); time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("waited in vain for %s", what)
+		}
 	}
 }
 

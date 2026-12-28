@@ -493,6 +493,18 @@ main { flex: 1; min-height: 0; display: flex; }
 .pill.up { color: var(--green); border-color: var(--green-line); background: var(--green-soft); }
 .pill.node { border-style: dashed; }
 .pill.node.here { opacity: .75; }
+
+/* a bucket's colour: on cards, in the rail, in the pickers */
+.bdot { display: inline-block; width: 8px; height: 8px; border-radius: 3px; flex: none; background: var(--c, var(--slate)); }
+.bdot[data-color=blue] { --c: #3b82f6; }
+.bdot[data-color=green] { --c: #22a55b; }
+.bdot[data-color=amber] { --c: #e0a100; }
+.bdot[data-color=red] { --c: #e5484d; }
+.bdot[data-color=purple] { --c: #8e4ec6; }
+.bdot[data-color=teal] { --c: #12a594; }
+.bdot[data-color=pink] { --c: #d6409f; }
+.bdot[data-color=gray] { --c: #8b8d98; }
+.card.asleep, .rail-item.asleep { opacity: .65; }
 .pill.followups { color: var(--accent-fg); border-color: var(--accent-line); border-style: dashed; }
 .pill.amber { color: var(--amber); border-color: var(--amber-line); background: var(--amber-soft); }
 
