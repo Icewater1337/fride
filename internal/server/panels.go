@@ -60,7 +60,7 @@ func panelMay(r *http.Request) error {
 	}
 	node, _, _ := strings.Cut(strings.TrimPrefix(path, "/api/node/"), "/")
 	first, _, _ := strings.Cut(strings.TrimPrefix(path, "/api/"), "/")
-	if first == "buckets" || first == "signin" || first == "places" ||
+	if first == "buckets" || first == "deleted-buckets" || first == "signin" || first == "places" ||
 		strings.HasPrefix(path, "/api/node/") && strings.Contains(node, "@") {
 		return errOtherBucket
 	}

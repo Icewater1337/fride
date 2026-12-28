@@ -57,6 +57,9 @@ ports and logins. From in there:
 - **The front.** It reaches the engine through one port on 127.0.0.1, with its
   key. There is no way back.
 
+Changes to a bucket's hosts and logins hold at once, for a running one too. If
+something you take away cannot be closed, FrIDE stops the bucket and says so.
+
 What it does not do: an agent may send what it can read to a host the bucket
 may reach. Keep `network` short, and give a login no more rights than it needs.
 
@@ -68,7 +71,7 @@ itself:
 |---|---|
 | Docker Sandboxes 0.50 or newer, running, signed in to Docker | `brew install docker/tap/sbx`, `sbx daemon start`, `sbx login` |
 | The rule for all sandboxes denies everything | `sbx policy init deny-all` |
-| Sandboxes do not get your SSH keys, browser or clipboard | `sbx settings set ssh.agentForwardingEnabled false`, the same for `browser.enabled` and `clipboard.imagePaste` |
+| Sandboxes do not get your SSH keys, browser or clipboard | `sbx settings set ssh.agentForwardingEnabled false`, the same for `browser.enabled`, `clipboard.imagePaste` and, where it exists, `claude.chrome` |
 | No MCP server is registered: every sandbox could use it, whatever its rules say | `sbx mcp ls` |
 
 Logins that Docker Sandboxes holds for *all* sandboxes (`sbx secret ls -g`)
@@ -127,7 +130,8 @@ buckets/<id>/workspaces/     its tasks                         (runs_in "here")
 fallback: never this computer's git settings, never another bucket's.
 
 On Linux without a keychain the key is the file `buckets/.key`, readable by you
-alone.
+alone. `buckets/.key-id` says which key it is, so keep it with the folder when
+you move that.
 
 An older FrIDE ignores the folder and starts as before.
 

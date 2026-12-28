@@ -87,6 +87,29 @@ func (s *Server) Confirm(code string, yes bool) bool {
 	return false
 }
 
+// Counts are what happened so far.
+type Counts struct{ Renewed, Revoked int }
+
+// Count is what happened so far, also while requests come in.
+func (s *Server) Count() Counts {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return Counts{s.Renewed, s.Revoked}
+}
+
+// Tokens is every token and refresh token there ever was.
+func (s *Server) Tokens() (out []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, t := range s.tokens {
+		out = append(out, k)
+		if t.refresh != "" {
+			out = append(out, t.refresh)
+		}
+	}
+	return out
+}
+
 // EndAll makes every login of the server invalid, as an administrator could.
 func (s *Server) EndAll() {
 	s.mu.Lock()

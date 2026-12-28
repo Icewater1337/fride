@@ -22,6 +22,7 @@ import (
 	"github.com/Icewater1337/fride/internal/stack"
 	"github.com/Icewater1337/fride/internal/store"
 	"github.com/Icewater1337/fride/internal/task"
+	"github.com/Icewater1337/fride/internal/trash"
 )
 
 // fleetState is this server's membership in the user's fleet of computers.
@@ -132,6 +133,8 @@ func (s *Server) fleetTo(mux *http.ServeMux) {
 	mux.HandleFunc("/fleet/import/prepare", s.handleImportPrepare)
 	mux.HandleFunc("/fleet/import/finish", s.handleImportFinish)
 	mux.HandleFunc("/fleet/import/abort", s.handleImportAbort)
+	mux.HandleFunc("/fleet/import/look", s.handleImportLook)
+	mux.HandleFunc("/fleet/import/start", s.handleImportStart)
 }
 
 // localFleetRoutes are the browser-facing fleet endpoints on localhost.
@@ -513,12 +516,19 @@ func (p progress) Write(b []byte) (int, error) {
 
 // moveTask carries a task to another computer of the fleet or into a bucket.
 // See package move for the protocol; this is the source's half of it.
-func (s *Server) moveTask(t *store.Task, to string, startAgent, startStack bool) (map[string]any, error) {
+func (s *Server) moveTask(t *store.Task, to string, opt moveOptions) (map[string]any, error) {
 	if s.isSelf(to) {
 		return nil, fmt.Errorf("the task is already on %s", cmp.Or(to, "this computer"))
 	}
 	if s.fleet == nil && !strings.Contains(to, "@") {
 		return nil, fmt.Errorf("this computer is not part of a fleet — start it with `fride serve --fleet`")
+	}
+	into := ""
+	if _, id, ok := strings.Cut(to, "@"); ok {
+		into = id
+		if err := s.readyBucket(id, t, opt.AddRepos); err != nil {
+			return nil, err
+		}
 	}
 	p, err := s.remote(to)
 	if err != nil {
@@ -551,6 +561,10 @@ func (s *Server) moveTask(t *store.Task, to string, startAgent, startStack bool)
 	m, err := move.Snapshot(s.cfg, t, from)
 	if err != nil {
 		return nil, err
+	}
+	talks := m.Transcripts
+	if into != "" && !opt.Conversation {
+		m.Transcripts, m.Resume = nil, ""
 	}
 	have := map[string]bool{}
 	if bases := m.Bases(); len(bases) > 0 {
@@ -585,9 +599,24 @@ func (s *Server) moveTask(t *store.Task, to string, startAgent, startStack bool)
 		return nil, err
 	}
 
+	// Into a bucket it goes as a copy, and what is here ends in the trash.
+	var copied *trash.Entry
+	var want map[string]move.State
+	if into != "" {
+		if want, err = m.States(s.cfg); err == nil && !opt.NoTrash {
+			copied, err = trash.Save(s.cfg, t)
+		}
+		if err != nil {
+			_ = p.abortImport(t.Slug, nil)
+			return nil, fmt.Errorf("keeping a copy: %w", err)
+		}
+	}
 	// From here on a failure must put the task back the way it was.
 	rollback := func(cause error) (map[string]any, error) {
 		_ = p.abortImport(t.Slug, nil)
+		if copied != nil {
+			_ = trash.Discard(s.cfg, copied)
+		}
 		if rerr := move.Restore(s.cfg, m); rerr != nil {
 			// Restore names, per repository, what did not come back as it was.
 			return nil, fmt.Errorf("%v — and not every worktree here came back as it was: %v; the committed and uncommitted work is safe in the task's branches and refs/fride/wip/%s/*", cause, rerr, t.Slug)
@@ -598,7 +627,8 @@ func (s *Server) moveTask(t *store.Task, to string, startAgent, startStack bool)
 		return rollback(err)
 	}
 	var fin struct {
-		Notes []string `json:"notes"`
+		Notes []string              `json:"notes"`
+		Look  map[string]move.State `json:"look"`
 	}
 	// Finish starts the agent and maybe the stack: no 8 s ceiling. An engine
 	// gets some, as it is not trusted to answer at all.
@@ -608,7 +638,7 @@ func (s *Server) moveTask(t *store.Task, to string, startAgent, startStack bool)
 		finish = p.patient
 	}
 	if err := p.callWith(finish, "POST", "/fleet/import/finish",
-		map[string]any{"slug": t.Slug, "startAgent": startAgent, "startStack": startStack}, &fin); err != nil {
+		map[string]any{"slug": t.Slug, "startAgent": opt.StartAgent && into == "", "startStack": opt.StartStack && into == ""}, &fin); err != nil {
 		// The answer may have been lost after the target registered the task.
 		// Then it is there, and restoring here would leave it on both computers.
 		if !p.abortKept(t.Slug) {
@@ -617,6 +647,25 @@ func (s *Server) moveTask(t *store.Task, to string, startAgent, startStack bool)
 		notes = append(notes, fmt.Sprintf("%s did not confirm the arrival (%v), but has the task", to, err))
 	}
 	notes = append(notes, fin.Notes...)
+	if into != "" {
+		if err := checkArrival(p, t.Slug, fin.Look, want); err != nil {
+			if copied != nil {
+				_ = trash.Discard(s.cfg, copied)
+			}
+			cause := fmt.Errorf("the task arrived in %s, but not as it is here (%w). It stays here as well; delete the copy in the bucket when you have looked at it", into, err)
+			if rerr := move.Restore(s.cfg, m); rerr != nil {
+				return nil, fmt.Errorf("%w — and not every worktree here came back as it was: %v; the work is safe in the task's branches and refs/fride/wip/%s/*", cause, rerr, t.Slug)
+			}
+			return nil, cause
+		}
+		if copied != nil {
+			if err := copied.Moved(s.cfg, into); err != nil {
+				log.Printf("move %s: %v", t.Slug, err)
+			}
+			m.Transcripts = talks // the copy has them all
+		}
+		notes = append(notes, s.startArrived(p, arrivedStart{Slug: t.Slug, StartAgent: opt.StartAgent, StartStack: opt.StartStack, Resume: m.Resume})...)
+	}
 	if kept, err := move.Forget(s.cfg, m); err != nil {
 		log.Printf("move %s: removing the old workspace: %v", t.Slug, err)
 	} else if len(kept) > 0 {
@@ -711,6 +760,7 @@ func (s *Server) handleImportFinish(w http.ResponseWriter, r *http.Request) {
 	slug := req.Slug
 	// Locked only while it is decided whether this computer keeps the task. An
 	// abort waits on this lock, and the stack below can take minutes to start.
+	var look map[string]move.State
 	m, notes, err := func() (*move.Manifest, []string, error) {
 		defer s.lockImport(slug)()
 		if s.finishHook != nil {
@@ -720,7 +770,17 @@ func (s *Server) handleImportFinish(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, nil, err
 		}
-		return m, append(notes, task.Arrived(s.cfg, s.st, m)...), nil
+		if s.engine != nil {
+			// As it is before anything works on it, for the front to compare.
+			if look, err = move.Look(s.cfg, &m.Task); err != nil {
+				log.Printf("move %s: %v", slug, err)
+			}
+		}
+		notes = append(notes, task.Arrived(s.cfg, s.st, m)...)
+		if s.engine != nil {
+			s.ownIdentity(slug)
+		}
+		return m, notes, nil
 	}()
 	if err != nil {
 		writeErr(w, 400, err)
@@ -729,20 +789,13 @@ func (s *Server) handleImportFinish(w http.ResponseWriter, r *http.Request) {
 	if s.finishHook != nil {
 		s.finishHook("arrived")
 	}
-	if req.StartAgent {
-		if _, err := s.startAgent(slug, m.Resume); err != nil {
-			notes = append(notes, "the agent could not be started: "+err.Error())
-		} else if m.Resume != "" {
-			notes = append(notes, "resumed the conversation")
-		}
-	}
-	if req.StartStack {
-		if _, err := stack.Up(s.cfg, slug, stack.UpOptions{}); err != nil {
-			notes = append(notes, "the stack could not be started: "+err.Error())
-		}
-	}
+	notes = append(notes, s.startImported(arrivedStart{slug, req.StartAgent, req.StartStack, m.Resume})...)
 	log.Printf("move %s: arrived from %s (%s)", slug, m.From, m.Summary())
-	writeJSON(w, 200, map[string]any{"notes": nonNil(notes)})
+	ans := map[string]any{"notes": nonNil(notes)}
+	if look != nil {
+		ans["look"] = look
+	}
+	writeJSON(w, 200, ans)
 }
 
 // lockImport serialises finish and abort for one slug; call the result to unlock.

@@ -150,6 +150,8 @@ func (s *Server) Routes() *http.ServeMux {
 	if s.buckets != nil {
 		mux.HandleFunc("/api/buckets", s.handleBuckets)
 		mux.HandleFunc("/api/buckets/", s.handleBuckets)
+		mux.HandleFunc("/api/deleted-buckets", s.handleDeletedBuckets)
+		mux.HandleFunc("/api/deleted-buckets/", s.handleDeletedBuckets)
 		mux.HandleFunc("/api/places", s.handlePlaces)
 		mux.HandleFunc("/api/signin", s.handleSignIn)
 		mux.HandleFunc("/api/signin/", s.handleSignIn)
@@ -957,9 +959,8 @@ func (s *Server) handleTask(w http.ResponseWriter, r *http.Request) {
 
 	case action == "move" && r.Method == http.MethodPost:
 		var req struct {
-			To         string `json:"to"`
-			StartAgent bool   `json:"startAgent"`
-			StartStack bool   `json:"startStack"`
+			To string `json:"to"`
+			moveOptions
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeErr(w, 400, err)
@@ -969,7 +970,16 @@ func (s *Server) handleTask(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusForbidden, err)
 			return
 		}
-		res, err := s.moveTask(t, req.To, req.StartAgent, req.StartStack)
+		if req.Check {
+			look, err := s.lookMove(t, req.To)
+			if err != nil {
+				writeErr(w, 400, err)
+				return
+			}
+			writeJSON(w, 200, look)
+			return
+		}
+		res, err := s.moveTask(t, req.To, req.moveOptions)
 		if err != nil {
 			writeErr(w, 400, err)
 			return

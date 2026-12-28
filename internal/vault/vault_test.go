@@ -3,11 +3,13 @@ package vault
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -113,18 +115,56 @@ func TestKeychain(t *testing.T) {
 		t.Skipf("no keychain can be made here: %v %s", err, out)
 	}
 	defer func() { _ = exec.Command("/usr/bin/security", "delete-keychain", file).Run() }()
-	k := Keychain{Account: "test", File: file}
-	if _, err := k.Load(); !errors.Is(err, ErrNone) {
+	k := Keychain{File: file}
+	if _, err := k.Load("test"); !errors.Is(err, ErrNone) {
 		t.Fatalf("empty: %v", err)
 	}
 	key := bytes.Repeat([]byte{7, 0xf0}, 16)
-	if err := k.Store(key); err != nil {
+	if err := k.Store("test", key); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := k.Load(); err != nil || !bytes.Equal(got, key) {
+	if got, err := k.Load("test"); err != nil || !bytes.Equal(got, key) {
 		t.Errorf("read back %x, %v", got, err)
 	}
-	if err := k.Store(bytes.Repeat([]byte{1}, 32)); err == nil {
+	if err := k.Store("test", bytes.Repeat([]byte{1}, 32)); err == nil {
 		t.Error("another key took the first one's place")
+	}
+
+	// The key is found by its own name and not by the folder's, which may be
+	// moved.
+	old, now := filepath.Join(t.TempDir(), "old"), filepath.Join(t.TempDir(), "new")
+	if err := os.MkdirAll(filepath.Join(old, "work"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := Open(old, k).Set("work", "a", []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(old, now); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Open(now, k).Get("work", "a"); err != nil || string(got) != "x" {
+		t.Errorf("in a folder that was moved: %q %v", got, err)
+	}
+}
+
+// Two FrIDEs on one folder, or a command beside the server: what each keeps is
+// there afterwards, under one key.
+func TestVaultsThatWriteAtOnce(t *testing.T) {
+	_, dir := newVault(t)
+	var wg sync.WaitGroup
+	for i := range 12 {
+		wg.Go(func() {
+			v := Open(dir, KeyFile(filepath.Join(dir, ".key")))
+			if err := v.Set("work", fmt.Sprint("s", i), []byte(fmt.Sprint("value ", i))); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	v := Open(dir, KeyFile(filepath.Join(dir, ".key")))
+	for i := range 12 {
+		if got, err := v.Get("work", fmt.Sprint("s", i)); err != nil || string(got) != fmt.Sprint("value ", i) {
+			t.Errorf("s%d: %q %v", i, got, err)
+		}
 	}
 }

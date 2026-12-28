@@ -262,7 +262,7 @@ func TestBoardFilesAreKept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	second.EnableBuckets(m)
+	second.EnableBuckets(m, s.buckets.keep)
 	defer second.StopBuckets()
 	second.bucketBoard() // sees it empty
 	if err := os.WriteFile(path, []byte(now), 0o600); err != nil {

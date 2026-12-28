@@ -145,7 +145,7 @@ func (s *Server) freshLogins(e *bucket.Engine) {
 		}
 	}
 	if tell && !e.Walled {
-		if err := s.tellEngine(ctx, e); err != nil {
+		if err := s.buckets.m.Apply(b.ID); err != nil {
 			log.Printf("bucket %s: handing over a renewed login: %v", b.ID, err)
 		}
 	}
@@ -401,12 +401,12 @@ func (s *Server) handleLogins(w http.ResponseWriter, r *http.Request, bucketID, 
 			b.Git.Default = ""
 		}
 		// The settings first: a login without its identity is used nowhere.
-		if err := s.saveBucket(r.Context(), b); err != nil {
-			writeErr(w, 400, err)
-			return
+		saved, err := s.saveBucket(b)
+		if saved {
+			err = errors.Join(err, s.buckets.keep.Set(b.ID, id.ID, signin.Login{}))
 		}
-		if err := s.buckets.keep.Set(b.ID, id.ID, signin.Login{}); err != nil {
-			writeErr(w, 500, err)
+		if err != nil {
+			writeErr(w, saveCode(saved), err)
 			return
 		}
 		s.endLogin(serverOf(id), l)
@@ -470,7 +470,6 @@ func (s *Server) putLogin(w http.ResponseWriter, r *http.Request, b bucket.Bucke
 		return
 	}
 	old, _ := s.buckets.keep.Login(b.ID, name)
-	before := b
 	b.Git.Identities = slices.Clone(b.Git.Identities)
 	if at >= 0 {
 		b.Git.Identities[at] = id
@@ -485,11 +484,10 @@ func (s *Server) putLogin(w http.ResponseWriter, r *http.Request, b bucket.Bucke
 		writeErr(w, 500, err)
 		return
 	}
-	if err := s.saveBucket(r.Context(), b); err != nil {
-		if at < 0 {
-			_ = s.buckets.keep.Set(before.ID, name, signin.Login{})
-		}
-		writeErr(w, 502, err)
+	saved, err := s.saveBucket(b)
+	if !saved { // as it was
+		_ = s.buckets.keep.Set(b.ID, name, old)
+		writeErr(w, saveCode(saved), err)
 		return
 	}
 	s.dropFlow(req.Signin)
@@ -497,6 +495,10 @@ func (s *Server) putLogin(w http.ResponseWriter, r *http.Request, b bucket.Bucke
 		s.endLogin(serverOf(id), old)
 	}
 	log.Printf("bucket %s: signed in at %s as %s", b.ID, id.Host, l.Account)
+	if err != nil {
+		writeErr(w, saveCode(saved), err)
+		return
+	}
 	v, _ := s.findBucket(b.ID)
 	writeJSON(w, 200, v)
 }

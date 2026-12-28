@@ -1,7 +1,6 @@
 package bucket
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -147,19 +146,44 @@ func (p *SbxPlace) run(ctx context.Context, stdin io.Reader, args ...string) ([]
 	if err != nil {
 		return nil, err
 	}
-	var out, errb bytes.Buffer
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, &out, &errb
-	if err := cmd.Run(); err != nil {
+	what := strings.Join(args[:min(2, len(args))], " ")
+	// What runs inside prints as much as it likes.
+	out, errb := &upTo{max: maxAnswer}, &lastLines{}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, out, errb
+	if err := cmd.Run(); err != nil || out.over {
 		if ctx.Err() != nil {
 			err = ctx.Err()
 		}
-		what := strings.Join(args[:min(2, len(args))], " ")
-		if said := lastLine(errb.String()); said != "" {
+		if out.over {
+			return nil, fmt.Errorf("sbx %s: it prints without end", what)
+		}
+		if said := lastLine(errb.lines()); said != "" {
 			return nil, fmt.Errorf("sbx %s: %s", what, said)
 		}
 		return nil, fmt.Errorf("sbx %s: %w", what, err)
 	}
-	return out.Bytes(), nil
+	return out.got, nil
+}
+
+// maxAnswer is the most a call of sbx may print.
+const maxAnswer = 8 << 20
+
+// upTo keeps what is written to it, up to max; then the writer is cut off.
+//
+// The buffer is not embedded: io.Copy would use its ReadFrom, which has no end.
+type upTo struct {
+	got  []byte
+	max  int
+	over bool
+}
+
+func (u *upTo) Write(p []byte) (int, error) {
+	if len(u.got)+len(p) > u.max {
+		u.over = true
+		return 0, errors.New("too much")
+	}
+	u.got = append(u.got, p...)
+	return len(p), nil
 }
 
 // lastLine is the last line that says something, cut short. sbx puts hints for
@@ -246,12 +270,12 @@ func (p *SbxPlace) Check(ctx context.Context) error {
 	if !ok {
 		return errUnreadable("policy ls")
 	}
-	if !sbxDeniesAll(rules) {
+	if deny, allow := sbxForAll(rules); !deny || allow {
 		// Set once, it can only be changed by starting over, which is not a
 		// command to hand somebody without saying what it takes with it.
 		n := Need{Text: "Docker Sandboxes has no rule for all sandboxes yet. A bucket is only a wall when that one denies everything; each sandbox then has a list of its own",
 			Command: "sbx policy init deny-all"}
-		if slices.ContainsFunc(rules, func(r sbxRule) bool { return r.Scope == "global" && r.Type == "network" }) {
+		if allow {
 			n = Need{Text: "Docker Sandboxes lets every sandbox reach more than its own rules say, so a bucket would be no wall. The rule for all sandboxes has to deny everything (`sbx policy init deny-all`), " +
 				"and none may allow a host for all. To choose it again you have to start over with `sbx policy reset`, which removes the rules of all your sandboxes and stops them. See them first",
 				Command: "sbx policy ls"}
@@ -261,15 +285,21 @@ func (p *SbxPlace) Check(ctx context.Context) error {
 	if out, err = sets(); err != nil {
 		return err
 	}
-	for _, s := range []struct{ key, why string }{
-		{"ssh.agentForwardingEnabled", "sandboxes can sign with your SSH keys"},
-		{"browser.enabled", "sandboxes can open pages in your browser"},
-		{"clipboard.imagePaste", "sandboxes can read your clipboard"},
+	for _, s := range []struct {
+		key, why string
+		newer    bool // not every version has it
+	}{
+		{"ssh.agentForwardingEnabled", "sandboxes can sign with your SSH keys", false},
+		{"browser.enabled", "sandboxes can open pages in your browser", false},
+		{"clipboard.imagePaste", "sandboxes can read your clipboard", false},
+		{"claude.chrome", "Claude Code in a sandbox can use the pages open in your browser", true},
 	} {
 		switch sbxSetting(out, s.key) {
 		case false:
 		case nil:
-			return errUnreadable("settings ls")
+			if !s.newer {
+				return errUnreadable("settings ls")
+			}
 		default:
 			needs = append(needs, Need{Text: s.why, Command: "sbx settings set " + s.key + " false"})
 		}
@@ -329,11 +359,21 @@ var ErrGone = errors.New("its virtual machine is gone")
 // ensure has the bucket's machine: the one it has, or a new one for a bucket
 // that never had one.
 func (p *SbxPlace) ensure(ctx context.Context, o Launch) (name string, err error) {
-	if o.State.Sandbox == "" {
+	first := o.State.Sandbox == ""
+	if first {
 		o.State.Sandbox = sandboxName(o.Files, o.Bucket.ID)
 	}
-	name = o.State.Sandbox
+	if name, err = machine(o); err != nil {
+		return "", err
+	}
 	st, err := p.status(ctx, name)
+	// One that is there already is of an earlier bucket of this name, which may
+	// be in the trash, with that one's files in it.
+	for n := 2; first && err == nil && st != ""; n++ {
+		name = sandboxName(o.Files, o.Bucket.ID) + "-" + strconv.Itoa(n)
+		o.State.Sandbox = name
+		st, err = p.status(ctx, name)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -354,6 +394,11 @@ func (p *SbxPlace) ensure(ctx context.Context, o Launch) (name string, err error
 	memory := o.Bucket.MemoryMB
 	if memory == 0 {
 		memory = DefaultMemoryMB
+	}
+	if o.Keep != nil {
+		if err := o.Keep(); err != nil {
+			return "", err // it would be nobody's
+		}
 	}
 	fmt.Fprintf(o.Log, "making the virtual machine %s\n", name)
 	// Without a folder of this computer, without the shared skills, and with
@@ -381,23 +426,38 @@ func room() error {
 	return nil
 }
 
+// machine is the name of the bucket's machine. sbx takes a rule or a login
+// without a sandbox for one of all sandboxes, so a name that is not one stops
+// here.
+func machine(o Launch) (string, error) {
+	n := o.State.Sandbox
+	if !strings.HasPrefix(n, "fride-bucket-"+o.Bucket.ID+"-") {
+		return "", fmt.Errorf("the bucket %s has no virtual machine (%q)", o.Bucket.ID, n)
+	}
+	return n, nil
+}
+
 // Ready brings what guards the bucket outside its machine up to its settings
 // and returns what the engine may know: the hello, with placeholders for the
-// tokens.
+// tokens. All that the bucket may no longer have is closed first, whatever
+// else goes wrong.
 func (p *SbxPlace) Ready(ctx context.Context, o Launch) (Hello, error) {
 	h := o.Hello
 	h.Listen = "0.0.0.0:" + strconv.Itoa(EnginePort) // the published port ends at the machine's network card
 	h.Repos, h.Workspaces = sbxRepos, sbxWorkspaces
-	name := o.State.Sandbox
-	left, err := p.setNetwork(ctx, name, o.Bucket)
+	name, err := machine(o)
 	if err != nil {
+		return h, err
+	}
+	openNet, left, nerr := p.closeNetwork(ctx, name, o.Bucket)
+	giveLogins, stand, lerr := p.takeLogins(ctx, name, o.Bucket, o.Hello.Tokens)
+	if err := errors.Join(nerr, lerr); err != nil {
 		return h, err
 	}
 	if len(left) > 0 && o.Log != nil {
 		fmt.Fprintf(o.Log, "not reachable, because Docker Sandboxes holds a login for them that is not this bucket's: %s\n", strings.Join(left, ", "))
 	}
-	stand, err := p.setLogins(ctx, name, o.Bucket, o.Hello.Tokens)
-	if err != nil {
+	if err := errors.Join(openNet(), giveLogins()); err != nil {
 		return h, err
 	}
 	tokens := map[string]string{}
@@ -442,7 +502,11 @@ func (p *SbxPlace) Start(ctx context.Context, o Launch) (*Process, error) {
 		proc.Kill()
 		return nil, err
 	}
-	o.State.Made = true
+	o.State.Made = true // kept with the rest once the bucket is awake
+	proc.halt = func(ctx context.Context) error {
+		_, err := p.run(ctx, nil, "stop", name)
+		return err
+	}
 	proc.Dial = net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 	return proc, nil
 }
@@ -523,6 +587,8 @@ func (p *SbxPlace) install(ctx context.Context, name, engine string) error {
 		sum = hex.EncodeToString(h.Sum(nil))
 		sums.Store(key, sum)
 	}
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
+	defer cancel()
 	out, err := p.exec(ctx, name, nil, `[ ! -f "$1" ] || sha256sum < "$1" | cut -d' ' -f1`, sbxEngine)
 	if err != nil {
 		return err
@@ -541,7 +607,7 @@ func (p *SbxPlace) Remove(ctx context.Context, o Launch) error {
 	if name == "" {
 		return nil // it never had one
 	}
-	if name != sandboxName(o.Files, o.Bucket.ID) {
+	if own := sandboxName(o.Files, o.Bucket.ID); name != own && !strings.HasPrefix(name, own+"-") {
 		// The folder was moved, or state.json was edited. Deleting a machine
 		// by a name from a file is not something to guess about.
 		return fmt.Errorf("the virtual machine %s does not look like this bucket's; remove it yourself if it is: sbx rm %s", name, name)

@@ -1,12 +1,9 @@
 package main
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/Icewater1337/fride/internal/bucket"
@@ -38,12 +35,7 @@ func openBuckets(cfg *config.Config) (*bucket.Manager, *signin.Keeper, error) {
 
 func openVault(stateDir string) *vault.Vault {
 	dir := bucket.Dir(stateDir)
-	id := stateDir
-	if r, err := filepath.EvalSymlinks(stateDir); err == nil {
-		id = r
-	}
-	sum := sha256.Sum256([]byte(id))
-	return vault.Open(dir, vault.DefaultKeys(dir, hex.EncodeToString(sum[:6])))
+	return vault.Open(dir, vault.DefaultKeys(dir))
 }
 
 // tokenCommand is the command that prints a login's token, which a sandbox's

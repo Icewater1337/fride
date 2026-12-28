@@ -84,6 +84,10 @@ func (s *Server) EnableBuckets(m *bucket.Manager, keep *signin.Keeper) {
 		// Before anybody uses it: the slots it must keep off.
 		return s.syncEngine(ctx, e)
 	}
+	m.Tell = func(ctx context.Context, e *bucket.Engine, h bucket.Hello) error {
+		r := s.buckets.remote(e)
+		return r.callCtx(ctx, r.client, "POST", "/engine/bucket", h, nil)
+	}
 	m.AskStop = func(ctx context.Context, e *bucket.Engine) error {
 		r := s.buckets.remote(e)
 		return r.callCtx(ctx, r.patient, "POST", "/engine/stop", nil, nil)
@@ -317,7 +321,14 @@ const syncEvery = 5 * time.Second
 // runBuckets keeps in touch with the engines and puts idle ones to sleep.
 func (s *Server) runBuckets() {
 	go s.buckets.m.StartAgain()
+	go func() {
+		for {
+			s.buckets.m.Expire(time.Now())
+			time.Sleep(24 * time.Hour)
+		}
+	}()
 	for range time.Tick(syncEvery) {
+		s.dropOldFlows(false)
 		for _, e := range s.buckets.m.Engines() {
 			go s.lookAfter(e)
 		}
@@ -347,6 +358,7 @@ func (s *Server) lookAfter(e *bucket.Engine) {
 		return
 	}
 	b.askBoard(e, syncEvery)
+	b.m.Retry(e)
 	s.freshLogins(e)
 	s.idleStop(e)
 }
@@ -652,7 +664,17 @@ func (s *Server) handleBuckets(w http.ResponseWriter, r *http.Request) {
 	case action == "" && r.Method == http.MethodPatch:
 		s.changeBucket(w, r, v.Bucket)
 
+	case action == "" && r.Method == http.MethodDelete:
+		s.deleteBucket(w, r, v)
+
 	case action == "start" && r.Method == http.MethodPost:
+		if r.URL.Query().Get("new") == "1" { // its machine is gone
+			if err := m.Renew(id); err != nil {
+				writeErr(w, 400, err)
+				return
+			}
+			s.buckets.forget(id)
+		}
 		if _, err := m.Start(r.Context(), id); err != nil {
 			writeErr(w, 502, err)
 			return
@@ -713,11 +735,25 @@ func (s *Server) createBucket(w http.ResponseWriter, r *http.Request) {
 		}
 		logins[id.ID] = l
 	}
+	if err := b.Validate(); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	if err := s.buckets.m.Check(r.Context(), b.RunsIn); err != nil {
+		ans := map[string]any{"error": err.Error()}
+		var needs bucket.Needs
+		if errors.As(err, &needs) {
+			ans["needs"] = needs
+		}
+		writeJSON(w, 409, ans)
+		return
+	}
 	if err := s.buckets.m.Create(b); err != nil {
 		writeErr(w, 400, err)
 		return
 	}
-	s.buckets.keep.Forget(b.ID) // of an earlier one with this id
+	s.buckets.forget(b.ID) // what is known of an earlier one with this id
+	s.buckets.keep.Forget(b.ID)
 	for id, l := range logins {
 		if err := s.buckets.keep.Set(b.ID, id, l); err != nil {
 			// All of it or nothing.
@@ -736,6 +772,68 @@ func (s *Server) createBucket(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 201, v)
 }
 
+// deleteBucket: DELETE /api/buckets/<id>?confirm=<its name>. It goes into the
+// trash without its logins.
+func (s *Server) deleteBucket(w http.ResponseWriter, r *http.Request, v bucketView) {
+	if c := r.URL.Query().Get("confirm"); c == "" || c != v.ID && c != v.Title {
+		writeErr(w, 400, fmt.Errorf("type the bucket's name, %s, to delete it", v.Label))
+		return
+	}
+	logins := map[bucket.Identity]signin.Login{}
+	for _, id := range v.Git.Identities {
+		if l, err := s.buckets.keep.Login(v.ID, id.ID); err == nil {
+			logins[id] = l
+		}
+	}
+	d, err := s.buckets.m.Delete(v.ID, v.Tasks)
+	if err != nil {
+		writeErr(w, 500, err)
+		return
+	}
+	s.buckets.forget(v.ID)
+	s.buckets.keep.Forget(v.ID)
+	for id, l := range logins {
+		s.endLogin(serverOf(id), l)
+	}
+	writeJSON(w, 200, d)
+}
+
+// handleDeletedBuckets: GET /api/deleted-buckets, POST …/<entry>/restore,
+// DELETE …/<entry> for good.
+func (s *Server) handleDeletedBuckets(w http.ResponseWriter, r *http.Request) {
+	m := s.buckets.m
+	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/deleted-buckets"), "/")
+	entry, action, _ := strings.Cut(rest, "/")
+	switch {
+	case entry == "" && r.Method == http.MethodGet:
+		writeJSON(w, 200, map[string]any{"buckets": m.DeletedBuckets()})
+	case entry != "" && action == "restore" && r.Method == http.MethodPost:
+		id, err := m.Restore(entry)
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		s.buckets.forget(id)
+		v, _ := s.findBucket(id)
+		writeJSON(w, 200, v)
+	case entry != "" && action == "" && r.Method == http.MethodDelete:
+		if err := m.Purge(entry); err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	default:
+		writeErr(w, 404, fmt.Errorf("no route for %s %s", r.Method, r.URL.Path))
+	}
+}
+
+// forget drops what the front knows of a bucket's tasks.
+func (b *bucketsState) forget(id string) {
+	b.mu.Lock()
+	delete(b.known, id)
+	b.mu.Unlock()
+}
+
 // changeBucket: PATCH /api/buckets/<id>. A field that is not named stays.
 func (s *Server) changeBucket(w http.ResponseWriter, r *http.Request, b bucket.Bucket) {
 	id := b.ID
@@ -744,25 +842,31 @@ func (s *Server) changeBucket(w http.ResponseWriter, r *http.Request, b bucket.B
 		writeErr(w, 400, err)
 		return
 	}
-	if err := s.saveBucket(r.Context(), b); err != nil {
-		writeErr(w, 400, err)
+	if saved, err := s.saveBucket(b); err != nil {
+		writeErr(w, saveCode(saved), err)
 		return
 	}
 	v, _ := s.findBucket(id)
 	writeJSON(w, 200, v)
 }
 
-// saveBucket changes a bucket's settings, those of a running one too.
-func (s *Server) saveBucket(ctx context.Context, b bucket.Bucket) error {
+// saveBucket changes a bucket's settings, those of a running one too. An error
+// with saved set is the running one's, which has not taken them (yet).
+func (s *Server) saveBucket(b bucket.Bucket) (saved bool, err error) {
 	if err := s.buckets.m.Save(b); err != nil {
-		return err
+		return false, err
 	}
-	if e := s.buckets.m.Engine(b.ID); e != nil {
-		if err := s.tellEngine(ctx, e); err != nil {
-			return fmt.Errorf("saved, but the running bucket did not take it: %w", err)
-		}
+	if err := s.buckets.m.Apply(b.ID); err != nil {
+		return true, fmt.Errorf("saved, but the running bucket did not take it: %w", err)
 	}
-	return nil
+	return true, nil
+}
+
+func saveCode(saved bool) int {
+	if saved {
+		return http.StatusBadGateway
+	}
+	return http.StatusBadRequest
 }
 
 // patched is b with the fields of a JSON object replaced, each as a whole:
@@ -789,14 +893,4 @@ func patched(b bucket.Bucket, patch io.Reader) (bucket.Bucket, error) {
 	}
 	out.ID, out.RunsIn, out.Created = b.ID, b.RunsIn, b.Created
 	return out, nil
-}
-
-// tellEngine gives a running engine its bucket's settings and logins anew.
-func (s *Server) tellEngine(ctx context.Context, e *bucket.Engine) error {
-	hello, err := s.buckets.m.Hello(ctx, e.Bucket)
-	if err != nil {
-		return err
-	}
-	r := s.buckets.remote(e)
-	return r.callCtx(ctx, r.client, "POST", "/engine/bucket", hello, nil)
 }

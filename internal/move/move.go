@@ -503,6 +503,61 @@ func checkWorktree(repo, wt string) error {
 	return fmt.Errorf("%s exists but is not a working worktree of the repository, and git worktree repair did not fix it", wt)
 }
 
+// State is what a task's worktree holds: the commit it is at, and the tree of
+// everything in it that is not ignored, committed or not.
+type State struct {
+	Head string `json:"head"`
+	Tree string `json:"tree"`
+}
+
+// States is what a task that travels has to look like where it arrives.
+func (m *Manifest) States(cfg *config.Config) (map[string]State, error) {
+	out := map[string]State{}
+	for _, r := range m.Repos {
+		main, ok := cfg.Repo(r.Name)
+		if !ok {
+			return nil, fmt.Errorf("%s: not a repository here", r.Name)
+		}
+		s, err := stateOf(main.Main, r.Head, r.WIP)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", r.Name, err)
+		}
+		out[r.Name] = s
+	}
+	return out, nil
+}
+
+// Look is what a task's worktrees hold now.
+func Look(cfg *config.Config, t *store.Task) (map[string]State, error) {
+	out := map[string]State{}
+	for _, r := range t.Repos {
+		wt := cfg.RepoDir(t.Slug, r.Name)
+		head, err := git(wt, nil, "rev-parse", "HEAD")
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", r.Name, err)
+		}
+		c, err := wip.Commit(wt, head, "FrIDE: a look at "+t.Slug)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", r.Name, err)
+		}
+		s, err := stateOf(wt, head, c)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", r.Name, err)
+		}
+		out[r.Name] = s
+	}
+	return out, nil
+}
+
+func stateOf(dir, head, wip string) (State, error) {
+	c := head
+	if wip != "" {
+		c = wip
+	}
+	tree, err := git(dir, nil, "rev-parse", "--verify", c+"^{tree}")
+	return State{Head: head, Tree: tree}, err
+}
+
 // Restore puts the worktrees back after a failed move: those Detach set aside
 // exactly as they were, ignored files and the index included. A worktree that
 // was missing already is checked out again, with the uncommitted work

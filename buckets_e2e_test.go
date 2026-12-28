@@ -34,7 +34,8 @@ func serveFride(t *testing.T, bin, home string, port int, env []string, args ...
 	t.Helper()
 	f := &front{t: t, home: home, port: port, log: home + ".log"}
 	f.cmd = exec.Command(bin, append([]string{"serve", "--port", fmt.Sprint(port)}, args...)...)
-	f.cmd.Env = append(append(os.Environ(), "FRIDE_HOME="+home), env...)
+	// The keychain of whoever runs the test is not for it.
+	f.cmd.Env = append(append(os.Environ(), "FRIDE_HOME="+home, "FRIDE_KEY_FILE="+home+".key"), env...)
 	out, err := os.OpenFile(f.log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		t.Fatal(err)
@@ -128,7 +129,7 @@ func (f *front) shell(at, slug, command string) string {
 		ID string `json:"id"`
 	}
 	f.call("POST", base+"/tasks/"+slug+"/terminals", map[string]string{"kind": "shell"}, &sess)
-	ctx, cancel := context.WithTimeout(f.t.Context(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(f.t.Context(), 60*time.Second)
 	defer cancel()
 	seen := ""
 	// A viewer that falls behind is cut off (term.publish) and connects again,
@@ -150,6 +151,26 @@ func (f *front) shell(at, slug, command string) string {
 			seen += string(msg)
 		}
 		_ = ws.CloseNow()
+	}
+	return seen
+}
+
+// terminal is what a terminal shows until it shows want, or for 3 seconds.
+func (f *front) terminal(at, id, want string) (seen string) {
+	f.t.Helper()
+	ctx, cancel := context.WithTimeout(f.t.Context(), 3*time.Second)
+	defer cancel()
+	ws, _, err := websocket.Dial(ctx, fmt.Sprintf("ws://127.0.0.1:%d/ws/term?node=%s&id=%s", f.port, at, id),
+		&websocket.DialOptions{HTTPHeader: http.Header{"Origin": {fmt.Sprintf("http://127.0.0.1:%d", f.port)}}})
+	if err != nil {
+		return ""
+	}
+	defer ws.CloseNow() //nolint:errcheck // only read
+	ws.SetReadLimit(-1)
+	for err == nil && !strings.Contains(seen, want) {
+		var msg []byte
+		_, msg, err = ws.Read(ctx)
+		seen += string(msg)
 	}
 	return seen
 }
