@@ -399,3 +399,18 @@ func TestPanelsStayInTheirBucket(t *testing.T) {
 		t.Errorf("the engine was asked %q", asked)
 	}
 }
+
+// A title nothing of which can be an id still makes a bucket (#391).
+func TestFreeIDWithoutLetters(t *testing.T) {
+	s := front(t, webEngines{}, "bucket")
+	if got := s.freeID("日本語"); got != "bucket-2" {
+		t.Errorf("freeID(日本語) = %q, want bucket-2", got)
+	}
+	if got := s.freeID("My work"); got != "my-work" {
+		t.Errorf("freeID(My work) = %q", got)
+	}
+	if got := s.freeID("  "); got != "" {
+		t.Errorf("a blank title gets %q", got)
+	}
+}
+

@@ -750,7 +750,7 @@ func (s *Server) createBucket(w http.ResponseWriter, r *http.Request) {
 	b := req.Bucket
 	if b.ID == "" {
 		if b.ID = s.freeID(b.Title); b.ID == "" {
-			writeErr(w, 400, fmt.Errorf("the bucket needs a name with a letter in it"))
+			writeErr(w, 400, fmt.Errorf("the bucket needs a name"))
 			return
 		}
 	}

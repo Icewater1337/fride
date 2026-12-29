@@ -54,6 +54,8 @@ func TestValidate(t *testing.T) {
 		"a rule list":    {func(b *Bucket) { b.Network = []string{"a.example.com,b.example.com"} }, "network"},
 		"memory":         {func(b *Bucket) { b.MemoryMB = 100 }, "memory_mb"},
 		"idle":           {func(b *Bucket) { b.IdleStopMinutes = &minus }, "idle_stop_minutes"},
+		"cjk title":      {func(b *Bucket) { b.Title = strings.Repeat("日", 25) }, ""},
+		"long title":     {func(b *Bucket) { b.Title = strings.Repeat("日", 61) }, "title"},
 	} {
 		b := work()
 		c.change(&b)

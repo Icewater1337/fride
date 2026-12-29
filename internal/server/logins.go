@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -687,15 +688,16 @@ func (s *Server) handlePlaces(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"places": out, "runsHere": s.buckets.m.Owner()})
 }
 
-// freeID is an id for a new bucket of that name, "" when none can be made.
+// freeID is an id for a new bucket of that name, "" when the name is blank.
+// A name nothing of which can be an id, "日本語", gets "bucket", "bucket-2", …
 func (s *Server) freeID(title string) string {
-	id := bucket.IDFor(title)
-	if id == "" {
+	if strings.TrimSpace(title) == "" {
 		return ""
 	}
+	base := cmp.Or(bucket.IDFor(title), "bucket")
+	id := base
 	taken := s.buckets.m.Others()
 	for n := 2; id == bucket.Default || slices.Contains(taken, id); n++ {
-		base := bucket.IDFor(title)
 		id = strings.TrimSuffix(base[:min(len(base), 21)], "-") + "-" + strconv.Itoa(n)
 	}
 	return id
