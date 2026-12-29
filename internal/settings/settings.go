@@ -51,6 +51,10 @@ type Settings struct {
 	// base before the task's stack starts. Off by default: it rewrites
 	// branches that may already be pushed.
 	RebaseOnUp bool `json:"rebaseOnUp,omitempty"`
+	// KeepDoneCode leaves a Done task's worktrees where they are. Off by
+	// default: finished tasks otherwise fill the disk with dependencies and
+	// build output nobody uses again.
+	KeepDoneCode bool `json:"keepDoneCode,omitempty"`
 	// Repos is per-repository configuration, keyed by repository folder name.
 	Repos map[string]*Repo `json:"repos,omitempty"`
 	// DefaultProfile is what a new task boots with.

@@ -13,6 +13,7 @@ import (
 
 	"github.com/Icewater1337/fride/internal/atomicfile"
 	"github.com/Icewater1337/fride/internal/config"
+	"github.com/Icewater1337/fride/internal/handed"
 )
 
 // The files of a repository's copy list (secrets, local settings) are copied
@@ -125,4 +126,57 @@ func RefreshCopies(cfg *config.Config, slug string) (refreshed, notes []string) 
 	}
 	_ = writeCopied(ws, rec)
 	return refreshed, notes
+}
+
+// SaveEdited copies the local config files of a worktree that were edited
+// there to dst, under their own paths. The others come from the main checkout
+// again whenever the worktree is made.
+func SaveEdited(cfg *config.Config, slug, repo, dst string) error {
+	r, ok := cfg.Repo(repo)
+	if !ok || cfg.Settings == nil {
+		return nil
+	}
+	lines, _ := cfg.Settings.EffectiveCopy(repo, r.Main)
+	lines = append(slices.Clip(lines), cfg.Settings.Repo(repo).Share...)
+	wt := cfg.RepoDir(slug, repo)
+	rec, secret := readCopied(cfg.WorkspaceDir(slug)), handed.Paths(cfg.StateDir)
+	for _, line := range lines {
+		src := filepath.Join(wt, line)
+		fi, err := os.Lstat(src)
+		if err != nil || !fi.Mode().IsRegular() || !filepath.IsLocal(line) || secret[src] {
+			continue
+		}
+		if _, err := git(wt, "ls-files", "--error-unmatch", "--", line); err == nil {
+			continue // git has it
+		}
+		if sum, err := fingerprint(src); err == nil && sum == rec[repo+"/"+line] {
+			continue
+		}
+		if err := copyFile(src, filepath.Join(dst, line), fi); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// PutEdited puts what SaveEdited saved back into a worktree.
+func PutEdited(src, wt string) error {
+	err := filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(src, p)
+		if err != nil {
+			return err
+		}
+		fi, err := d.Info()
+		if err != nil {
+			return err
+		}
+		return copyFile(p, filepath.Join(wt, rel), fi)
+	})
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil // nothing was edited
+	}
+	return err
 }

@@ -168,11 +168,12 @@ POST /api/companion/tasks/<task_id>/close
 → 200 the task, as above, with status "done", rationale_path and "rationale" (the document's text)
 ```
 
-The same as moving the card to Done: the rationale document is written, the
-task's agents and stack stop, and its port slot is freed. The workspace and
-the branches stay. Like Done, it is refused (`400`, the reason in `error`)
-while a blocking review comment is open or the change lacks the human
-approvals its review tier asks for; `GET /api/tasks/<task_id>/changes/gate`
+Like moving the card to Done: the rationale document is written, the
+task's agents and stack stop, and its port slot is freed. The workspace, its
+code included, and the branches stay: a companion exports a closed task and
+then deletes it, so Done does not park the code here. Like Done, it is
+refused (`400`, the reason in `error`) while a blocking review comment is
+open or the change lacks the human approvals its review tier asks for; `GET /api/tasks/<task_id>/changes/gate`
 says which ([REVIEW.md](REVIEW.md#review-tiers-and-approvals)). Where no
 person approves in the Review tab, set the counts to zero in config.json:
 `"review": { "approvals": { "normal": 0, "risky": 0 } }` (or per repository,

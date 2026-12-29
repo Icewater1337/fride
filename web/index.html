@@ -154,7 +154,7 @@
       <button id="btn-trash" class="ghost sm" title="Deleted tasks stay restorable for 30 days"><svg class="i"><use href="#i-history"/></svg><span>Recently deleted</span></button>
       <span class="spacer"></span>
       <span class="hint">Drag a card between columns to change its status. Moving a task to
-        <strong>Done</strong> stops its stack; hiding one only takes it off the board.</span>
+        <strong>Done</strong> stops its stack and parks its code, moving it back brings the code back; hiding one only takes it off the board.</span>
     </div>
   </section>
 
@@ -425,6 +425,7 @@
             <div id="stack-db" class="db"></div>
             <div id="stack-log" class="stacklog hidden"><div class="stacklog-head"><span id="stack-log-name"></span><button id="stack-log-close" class="iconbtn xs" title="Close the log" aria-label="Close the log"><svg class="i"><use href="#i-x"/></svg></button></div><pre id="stack-log-body"></pre></div>
             <div id="install-state" class="hidden"></div>
+            <div id="parked-state"></div>
             <div id="stack-warnings"></div>
           </div>
         </div>

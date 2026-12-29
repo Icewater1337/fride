@@ -278,9 +278,14 @@ func Compose(cfg *config.Config, slug string, opt Options) (string, error) {
 
 // Write puts the composed document at its path, creating docs/rationale/.
 func Write(cfg *config.Config, slug string, opt Options) (string, error) {
-	_, path := DocPath(cfg, slug, opt.Repos)
+	host, path := DocPath(cfg, slug, opt.Repos)
 	if path == "" {
 		return "", fmt.Errorf("no repository in this workspace to hold the document")
+	}
+	// A parked task has no worktree, and the MkdirAll below would leave a
+	// folder where reopening it puts one.
+	if _, err := os.Stat(cfg.RepoDir(slug, host)); err != nil {
+		return "", fmt.Errorf("the worktree of %s, which holds the document, is not there: %w", host, err)
 	}
 	doc, err := Compose(cfg, slug, opt)
 	if err != nil {
@@ -298,6 +303,36 @@ func Write(cfg *config.Config, slug string, opt Options) (string, error) {
 		return path, err
 	}
 	return path, nil
+}
+
+// TakeDoc moves the task's document out of its worktree to dst, unless it is
+// committed there. Done writes it, so without this every finished task would
+// count as having uncommitted work.
+func TakeDoc(cfg *config.Config, slug string, repos []string, dst string) error {
+	host, path := DocPath(cfg, slug, repos)
+	if path == "" {
+		return nil
+	}
+	wt, dir := cfg.RepoDir(slug, host), filepath.Dir(path)
+	tracked := func(p string) bool {
+		_, err := git(wt, "ls-files", "--error-unmatch", "--", p)
+		return err == nil
+	}
+	if _, err := os.Stat(path); err != nil || tracked(path) {
+		return nil
+	}
+	if err := os.Rename(path, dst); err != nil {
+		return err
+	}
+	if err := writeDocIndex(dir); err != nil {
+		return err
+	}
+	// Generated, and with no document left there is nothing to list.
+	index := filepath.Join(dir, "index.md")
+	if left, err := os.ReadDir(dir); err == nil && len(left) == 1 && left[0].Name() == "index.md" && !tracked(index) {
+		return os.Remove(index)
+	}
+	return nil
 }
 
 // writeDocIndex rebuilds docs/rationale/index.md from what is on disk. It is

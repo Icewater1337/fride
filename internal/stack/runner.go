@@ -226,6 +226,19 @@ func RunSetup(cfg *config.Config, slug, repo string, out io.Writer) error {
 	return nil
 }
 
+// ForgetSetup drops that a repository's setup is done, for a worktree that is
+// gone: one brought back later would otherwise never be set up again.
+func ForgetSetup(cfg *config.Config, slug, repo string) {
+	_, state, _ := setupPaths(cfg, slug, repo)
+	_ = os.Remove(state)
+}
+
+// ForgetLogs deletes the logs of a stopped stack.
+func ForgetLogs(cfg *config.Config, slug string) {
+	logs, _ := runDirs(cfg, slug)
+	_ = os.RemoveAll(logs)
+}
+
 // setupRunning returns a repo of the task whose setup is under way, or "".
 //
 // The state file alone cannot say: it still reads "running" after the setup

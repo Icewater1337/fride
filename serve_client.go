@@ -50,6 +50,16 @@ func servePort() int {
 	return listenPort()
 }
 
+// servesHome reports whether a `fride serve` of this FrIDE home is running. A
+// command that also works without one asks first: whatever else answers on the
+// port has other tasks.
+func servesHome(cfg *config.Config) bool {
+	var c struct {
+		StateDir string `json:"stateDir"`
+	}
+	return serverCall(http.MethodGet, "/api/config", nil, &c, 5*time.Second) == nil && c.StateDir == cfg.StateDir
+}
+
 // serverCall sends in as JSON to path and decodes the answer into out. An
 // error reply is a *serverError.
 func serverCall(method, path string, in, out any, timeout time.Duration) error {
