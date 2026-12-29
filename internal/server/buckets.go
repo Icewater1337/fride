@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/Icewater1337/fride/internal/atomicfile"
 	"github.com/Icewater1337/fride/internal/bucket"
@@ -261,6 +262,14 @@ func (s *Server) syncEngine(ctx context.Context, e *bucket.Engine) error {
 		info.Problems = info.Problems[:maxProblems]
 	}
 	for i, p := range info.Problems {
+		// An engine's words reach terminals: no escape sequences in them (#390).
+		p = strings.Map(func(r rune) rune {
+			if r != '\t' && unicode.IsControl(r) {
+				return -1
+			}
+			return r
+		}, p)
+		info.Problems[i] = p
 		if r := []rune(p); len(r) > 500 {
 			info.Problems[i] = string(r[:500]) + "…"
 		}
@@ -750,7 +759,7 @@ func (s *Server) createBucket(w http.ResponseWriter, r *http.Request) {
 	b := req.Bucket
 	if b.ID == "" {
 		if b.ID = s.freeID(b.Title); b.ID == "" {
-			writeErr(w, 400, fmt.Errorf("the bucket needs a name with a letter in it"))
+			writeErr(w, 400, fmt.Errorf("the bucket needs a name"))
 			return
 		}
 	}

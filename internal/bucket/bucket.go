@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Icewater1337/fride/internal/settings"
 )
@@ -179,7 +180,7 @@ func (b Bucket) Validate() error {
 	if !ValidID(b.ID) {
 		return fmt.Errorf("id %q: a lowercase letter, then letters, digits and -, up to 24", b.ID)
 	}
-	if len(b.Title) > 60 || strings.ContainsFunc(b.Title, func(r rune) bool { return r < ' ' || r == 0x7f }) {
+	if utf8.RuneCountInString(b.Title) > 60 || strings.ContainsFunc(b.Title, func(r rune) bool { return r < ' ' || r == 0x7f }) {
 		return errors.New("title: one line of up to 60 characters")
 	}
 	if b.Color != "" && !slices.Contains(Colors, b.Color) {

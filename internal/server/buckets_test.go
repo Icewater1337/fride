@@ -399,3 +399,35 @@ func TestPanelsStayInTheirBucket(t *testing.T) {
 		t.Errorf("the engine was asked %q", asked)
 	}
 }
+
+// A title nothing of which can be an id still makes a bucket (#391).
+func TestFreeIDWithoutLetters(t *testing.T) {
+	s := front(t, webEngines{}, "bucket")
+	if got := s.freeID("日本語"); got != "bucket-2" {
+		t.Errorf("freeID(日本語) = %q, want bucket-2", got)
+	}
+	if got := s.freeID("My work"); got != "my-work" {
+		t.Errorf("freeID(My work) = %q", got)
+	}
+	if got := s.freeID("  "); got != "" {
+		t.Errorf("a blank title gets %q", got)
+	}
+}
+
+// What an engine says it could not hand over reaches terminals without its
+// escape sequences (#390).
+func TestProblemsLoseControlCharacters(t *testing.T) {
+	s := front(t, webEngines{"work": func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"problems":["a\u001b[2Kb\tc\u009b\u007f"]}`)
+	}}, "work")
+	start(t, s, "work")
+	if err := s.syncEngine(context.Background(), s.buckets.m.Engine("work")); err != nil {
+		t.Fatal(err)
+	}
+	s.buckets.mu.Lock()
+	got := s.buckets.viewLocked("work").info.Problems
+	s.buckets.mu.Unlock()
+	if len(got) != 1 || got[0] != "a[2Kb\tc" {
+		t.Errorf("problems: %q", got)
+	}
+}
