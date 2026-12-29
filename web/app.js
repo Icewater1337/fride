@@ -483,6 +483,28 @@ function prRow(t) {
   return row;
 }
 
+// parkedRow says where a done task's code is: being put away, parked, or still
+// in the workspace because something was in the way. null when nothing happened
+// to it.
+function parkedRow(t) {
+  const pk = t.parked;
+  if (!pk) return null;
+  const repos = pk.repos || [], kept = Object.entries(pk.kept || {});
+  if (pk.pending) return el('div', 'instrow', 'Parking the code…');
+  const row = el('div', 'instrow' + (kept.length ? ' err' : ''));
+  const pushed = repos.filter(r => r.pushed);
+  const parts = [];
+  if (repos.length) {
+    parts.push('Code parked' + (pushed.length
+      ? '; uncommitted work on ' + pushed.map(r => `${r.name} ${r.pushed}`).join(', ') : ''));
+  }
+  for (const [repo, why] of kept) parts.push(`${repo} kept: ${why}`);
+  if (!parts.length) return null;
+  row.textContent = parts.join(' · ');
+  row.title = repos.length ? 'The worktrees were deleted to free the disk. Moving the task out of Done brings the code back.' : '';
+  return row;
+}
+
 function emptyColumn(status, visibleCount) {
   const box = el('div', 'cards-empty');
   if (state.showHidden) { box.textContent = 'No hidden tasks here'; return box; }
@@ -565,6 +587,9 @@ function card(t) {
   if ((t.prs || []).length) c.appendChild(prRow(t));
   if (t.status !== 'done' && allMerged(t)) c.appendChild(el('div', 'instrow', 'Every pull request merged: drop it on Done to close the task.'));
 
+  const parked = parkedRow(t);
+  if (parked) c.appendChild(parked);
+
   if (t.stack && t.stack.up) {
     const foot = el('div', 'card-foot');
     const run = el(webLink(t.stack.entryUrl) && stackHere(t.node) ? 'a' : 'span', 'run');
@@ -628,10 +653,13 @@ for (const col of document.querySelectorAll('.column')) {
 }
 
 async function setStatus(slug, status, node) {
+  const t = findTask(slug, node);
+  if (status !== 'done' && t && t.parked) toast('Bringing the code back…', 'info');
   try {
     await wake(node);
     const v = await api.put(`${nodeBase(node)}/tasks/${slug}/status`, { status });
     if (v && v.evidenceWarning) toast(v.evidenceWarning, 'info');
+    if (v && v.notes && v.notes.length) toast(v.notes.join('\n'), 'info', 9000);
   }
   catch (err) { toast(err.message); }
 }
@@ -648,7 +676,7 @@ function clearTaskView(slug, node) {
   const t = findTask(slug, node);
   $('#task-title').textContent = t ? t.name : slug;
   for (const id of ['#stack-entry', '#stack-db', '#stack-warnings', '#files-list', '#files-path',
-                    '#repo-list', '#jr-list', '#idea-list', '#mem-head', '#ide-choices']) {
+                    '#repo-list', '#jr-list', '#parked-state', '#idea-list', '#mem-head', '#ide-choices']) {
     $(id).innerHTML = '';
   }
   $('#stack-table').querySelector('tbody').innerHTML = '';
@@ -791,6 +819,11 @@ async function refreshTask(p = pin()) {
   };
   renderStack(t.stack);
   renderIdeChoices(t);
+  const parked = parkedRow(t);
+  $('#parked-state').replaceChildren(...(parked ? [parked] : []));
+  const wasParking = state.parking;
+  state.parking = !!(t.parked && t.parked.pending);
+  if (wasParking && !state.parking) loadFiles('', p).catch(e => console.error('files:', e));
   const inst = $('#install-state');
   const setups = Object.entries(t.setup || {}).filter(([, st]) => st !== 'done');
   if (setups.length) {
@@ -1255,7 +1288,7 @@ function startPolling() {
       // While a setup is in flight the task view carries the phase, so keep
       // the detail panel honest without a full re-render.
       const inst = $('#install-state');
-      if (inst && !inst.classList.contains('hidden')) await refreshTask(p);
+      if (state.parking || inst && !inst.classList.contains('hidden')) await refreshTask(p);
       await syncTerminals(p);
     } catch { /* task may have been deleted */ }
   }, 4000);
@@ -1895,7 +1928,7 @@ for (const b of document.querySelectorAll('[data-set-status]')) {
     if (b.classList.contains('on')) return;
     const p = pin();
     await setStatus(p.slug, b.dataset.setStatus, p.node);
-    try { await refreshTask(p); } catch (e) { toast(e.message); }
+    try { await refreshTask(p); await loadFiles('', p); } catch (e) { toast(e.message); }
   });
 }
 

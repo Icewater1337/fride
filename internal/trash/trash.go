@@ -192,7 +192,7 @@ func Save(cfg *config.Config, t *store.Task) (*Entry, error) {
 	}
 	ws := cfg.WorkspaceDir(t.Slug)
 	e := &Entry{Version: version, Task: *t, Deleted: time.Now().UTC(), Workspace: ws}
-	e.Task.K = 0
+	e.Task.K, e.Task.Parked = 0, nil
 	left := MaxTotal
 	// Read and checked before anything is written, so that a refusal leaves
 	// nothing behind.
@@ -200,7 +200,7 @@ func Save(cfg *config.Config, t *store.Task) (*Entry, error) {
 	for _, r := range workspace.Repos(cfg, t.Slug) {
 		wt := cfg.RepoDir(t.Slug, r.Name)
 		skip[r.Name] = true
-		if err := worktreeOf(r.Main, wt); err != nil {
+		if err := WorktreeOf(r.Main, wt); err != nil {
 			return nil, fmt.Errorf("%s: %w", r.Name, err)
 		}
 		head, err := git(wt, "rev-parse", "--verify", "HEAD^{commit}")
@@ -211,7 +211,7 @@ func Save(cfg *config.Config, t *store.Task) (*Entry, error) {
 		if ref, err := git(wt, "symbolic-ref", "--quiet", "HEAD"); err == nil {
 			rp.Branch = strings.TrimPrefix(ref, "refs/heads/")
 		}
-		if err := checkUntracked(r.Name, wt, &left); err != nil {
+		if err := CheckUntracked(r.Name, wt, &left); err != nil {
 			return nil, err
 		}
 		e.Repos = append(e.Repos, rp)
@@ -335,11 +335,11 @@ func claim(cfg *config.Config, slug string, repos []Repo) (string, error) {
 	return "", fmt.Errorf("no free id for %s in %s", slug, Dir(cfg))
 }
 
-// worktreeOf confirms that wt is a worktree of the repository main is the
+// WorktreeOf confirms that wt is a worktree of the repository main is the
 // main checkout of. The snapshot is written to the repository wt belongs to,
 // and the ref read back from main: a full clone or a plain folder in the
 // workspace would put both somewhere else.
-func worktreeOf(main, wt string) error {
+func WorktreeOf(main, wt string) error {
 	top, err := git(wt, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return fmt.Errorf("%s is not a git worktree (%v)", wt, err)
@@ -381,9 +381,9 @@ func samePath(a, b string) bool {
 	return ra == rb
 }
 
-// checkUntracked spends the budget on the untracked files the snapshot will
+// CheckUntracked spends the budget on the untracked files the snapshot will
 // store, and refuses one that is too big.
-func checkUntracked(repo, wt string, left *int64) error {
+func CheckUntracked(repo, wt string, left *int64) error {
 	out, err := run(wt, "ls-files", "-z", "--others", "--exclude-standard")
 	if err != nil {
 		return fmt.Errorf("%s: %w", repo, err)
@@ -772,7 +772,7 @@ func Restore(cfg *config.Config, st *store.Store, id, as string, land move.Landi
 	for _, r := range e.Repos {
 		repo, _ := cfg.Repo(r.Name)
 		wt := cfg.RepoDir(slug, r.Name)
-		branch, created, note, err := placeBranch(repo.Main, r)
+		branch, created, note, err := PlaceBranch(repo.Main, r)
 		if err != nil {
 			return fail(fmt.Errorf("%s: %w", r.Name, err))
 		}
@@ -930,13 +930,13 @@ func SuggestID(cfg *config.Config, tasks []*store.Task, e *Entry) (id string, fr
 	return "", false
 }
 
-// placeBranch decides the branch a repository comes back on, and creates it
+// PlaceBranch decides the branch a repository comes back on, and creates it
 // when it has to. It never moves a branch that exists: one gone is recreated
 // at the deleted task's commit, one still there is used only while it stands
 // exactly there and no worktree has it, and otherwise the task continues on
 // <branch>-restored (or -restored-2, …), made at that commit. "" is a detached
 // HEAD, as the task had.
-func placeBranch(main string, r Repo) (branch string, created bool, note string, err error) {
+func PlaceBranch(main string, r Repo) (branch string, created bool, note string, err error) {
 	if r.Branch == "" {
 		return "", false, "", nil
 	}

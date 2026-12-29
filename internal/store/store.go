@@ -71,6 +71,46 @@ type Task struct {
 	// commit author, credentials, forge token. Empty: none, git's own
 	// configuration, which is what every task had before identities existed.
 	GitIdentity string `json:"gitIdentity,omitempty"`
+	// Parked is set on a Done task whose code was put away to free the disk
+	// (task.Park); nil: the code is in the workspace.
+	Parked *Parked `json:"parked,omitempty"`
+}
+
+// Parked is where a Done task's code went, and what brings it back. It is in
+// the sidecar too, so the folder alone is enough to reopen the task.
+type Parked struct {
+	At time.Time `json:"at"`
+	// Pending: it is under way, or was interrupted; the next `fride serve`
+	// then finishes it.
+	Pending bool         `json:"pending,omitempty"`
+	Repos   []ParkedRepo `json:"repos,omitempty"`
+	// Kept says why the code of a repository is still in the workspace.
+	Kept map[string]string `json:"kept,omitempty"`
+}
+
+// ParkedRepo is one repository whose worktree is gone.
+type ParkedRepo struct {
+	Name string `json:"name"`
+	// Branch is what the worktree had checked out; empty for a detached HEAD.
+	Branch string `json:"branch,omitempty"`
+	Head   string `json:"head"`
+	// WIP is the commit holding the uncommitted work, on top of Head; empty
+	// when there was none.
+	WIP string `json:"wip,omitempty"`
+	// Ref pins WIP, or Head, in the repository's main checkout.
+	Ref string `json:"ref"`
+	// Pushed is the branch on origin that holds WIP; empty when there was
+	// nothing to push, or no origin.
+	Pushed string `json:"pushed,omitempty"`
+}
+
+// CodeHere is nil when the task's code is in its workspace, else an error that
+// says how to get it back.
+func (t *Task) CodeHere() error {
+	if t.Parked == nil || !t.Parked.Pending && len(t.Parked.Repos) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%s is done and its code is parked: move it back to In progress first, which brings the code back", t.Slug)
 }
 
 // slugRe mirrors Claude Code's worktree-name rules, which also keeps the slug

@@ -372,6 +372,9 @@ type taskView struct {
 	// EvidenceWarning is set on a move to Done by hand whose plan lacks
 	// evidence: the board shows it, and nothing was blocked.
 	EvidenceWarning string `json:"evidenceWarning,omitempty"`
+	// Notes are set on a move out of Done that brought parked code back: what
+	// differs from how it was.
+	Notes []string `json:"notes,omitempty"`
 	// Agent shadows the stored value so the UI always gets a concrete one: a
 	// task created before the choice existed has none, and is a Claude task.
 	Agent     agent.Kind `json:"agent"`
@@ -530,6 +533,9 @@ func (s *Server) startAgent(slug string, resumeID string) (*term.Session, error)
 // launchAgent starts one agent session in the task's workspace and binds it
 // to the conversation it records.
 func (s *Server) launchAgent(slug string, kind agent.Kind, title string, o agent.Options) (*term.Session, error) {
+	if t, err := s.st.Get(slug); err == nil && t.CodeHere() != nil {
+		return nil, t.CodeHere()
+	}
 	if err := agent.Check(kind); err != nil {
 		return nil, err
 	}
@@ -782,6 +788,13 @@ func (s *Server) handleTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// What is started or written in the workspace needs the code to be there.
+	if err := t.CodeHere(); err != nil && r.Method == http.MethodPost &&
+		(action == "terminals" || action == "review" || action == "idea/publish") {
+		writeErr(w, 409, err)
+		return
+	}
+
 	switch {
 	case action == "" && r.Method == http.MethodGet:
 		writeJSON(w, 200, s.view(t, true))
@@ -911,18 +924,35 @@ func (s *Server) handleTask(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, err)
 			return
 		}
-		updated, err := s.setStatus(slug, req.Status)
+		// Checked before the move, as Done parks the code it looks at. By hand:
+		// warn, never block.
+		warning := ""
+		if req.Status == store.StatusDone && t.Status != store.StatusDone {
+			if d := s.evidenceCheck(slug); !d.OK() {
+				warning = d.Instruction()
+			}
+		}
+		updated, notes, err := s.setStatus(slug, req.Status)
 		if err != nil {
 			writeErr(w, 400, err)
 			return
 		}
 		v := s.view(updated, true)
-		if req.Status == store.StatusDone { // by hand: warn, never block
-			if d := s.evidenceCheck(slug); !d.OK() {
-				v.EvidenceWarning = d.Instruction()
-			}
-		}
+		v.EvidenceWarning, v.Notes = warning, notes
 		writeJSON(w, 200, v)
+
+	case action == "park" && r.Method == http.MethodPost:
+		// For a task that was Done before parking existed, or was kept.
+		if n := len(s.terms.ForTask(slug)); n > 0 {
+			writeErr(w, 409, fmt.Errorf("%s has %d open terminal(s): close them first", slug, n))
+			return
+		}
+		p, err := task.Park(s.cfg, s.st, slug)
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		writeJSON(w, 200, p)
 
 	case action == "stack/up" && r.Method == http.MethodPost:
 		var req struct {
@@ -1053,7 +1083,10 @@ func (s *Server) handleTask(w http.ResponseWriter, r *http.Request) {
 	case action == "idea" && r.Method == http.MethodGet:
 		// Opening the task is also when a workspace created before the ideas
 		// repository was configured gets the skill; installing is idempotent.
-		_ = journal.InstallIdeaSkill(s.cfg, slug)
+		// Not into a parked one, whose own copy is waiting to come back.
+		if t.CodeHere() == nil {
+			_ = journal.InstallIdeaSkill(s.cfg, slug)
+		}
 		pages, err := journal.IdeaPages(s.cfg, slug)
 		if err != nil {
 			writeErr(w, 500, err)
@@ -1090,6 +1123,14 @@ func (s *Server) handleTask(w http.ResponseWriter, r *http.Request) {
 		for _, r := range t.Repos {
 			repos = append(repos, r.Name)
 			bases[r.Name] = r.BaseRef
+		}
+		// A parked task's commits cannot be read any more: what was written
+		// when it was done is the document.
+		if t.CodeHere() != nil {
+			if b, err := os.ReadFile(task.RationaleFile(s.cfg, slug)); err == nil {
+				writeJSON(w, 200, map[string]string{"markdown": string(b), "path": task.RationaleFile(s.cfg, slug)})
+				return
+			}
 		}
 		md, err := journal.Compose(s.cfg, slug, journal.Options{Name: t.Name, Repos: repos, Bases: bases})
 		if err != nil {
@@ -1463,23 +1504,46 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 // stack teardown as one moved by clicking the button. A
 // second, quieter path to Done would mean work that closes itself leaves no
 // record — which is the one case where the record matters most.
-func (s *Server) setStatus(slug string, status store.Status) (*store.Task, error) {
+//
+// Done parks the task's code in the background, and leaving Done brings it
+// back, which the returned notes are about.
+func (s *Server) setStatus(slug string, status store.Status) (*store.Task, []string, error) {
 	if !store.ValidStatus(status) {
-		return nil, fmt.Errorf("invalid status %q", status)
+		return nil, nil, fmt.Errorf("invalid status %q", status)
+	}
+	if status != store.StatusDone {
+		t, notes, err := task.Reopen(s.cfg, s.st, slug, status)
+		if len(notes) > 0 {
+			// Counted, here and in park: the texts can name files of the
+			// workspace, and the answer and the card show them.
+			log.Printf("task %s: reopened, %d note(s)", slug, len(notes))
+		}
+		return t, notes, err
+	}
+	// Done again, of a task whose code is parked: nothing below can read it any
+	// more, and the rationale would be written anew without its commits.
+	if t, err := s.st.Get(slug); err == nil && t.Status == status && t.CodeHere() != nil {
+		return t, nil, nil
 	}
 	// With the Review tab hidden, nothing it would resolve (an approval, a
 	// blocking thread) can be given, so nothing it would check holds Done.
-	if status == store.StatusDone && !s.cfg.Settings.ReviewTabDisabled() {
+	if !s.cfg.Settings.ReviewTabDisabled() {
 		if err := review.CheckDone(s.cfg, slug); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	updated, err := s.st.Update(slug, func(t *store.Task) error { t.Status = status; return nil })
+	// Not under a companion, which exports a closed task and then deletes it.
+	park := s.companion == nil && s.cfg.Settings != nil && !s.cfg.Settings.KeepDoneCode
+	updated, err := s.st.Update(slug, func(t *store.Task) error {
+		t.Status = status
+		if park {
+			// On record from the start: a restart before it is parked resumes it.
+			t.Parked = &store.Parked{At: time.Now().UTC(), Pending: true}
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, err
-	}
-	if status != store.StatusDone {
-		return updated, nil
+		return nil, nil, err
 	}
 	// Closing the task is the last moment the record is complete, so the
 	// document is written now. No narrative: that spends tokens, and is a
@@ -1491,11 +1555,12 @@ func (s *Server) setStatus(slug string, status store.Status) (*store.Task, error
 	}
 	// The retro reads the record, so it runs after the rationale and before
 	// anything is torn down; in the background, as it asks a model.
-	go s.retro(updated)
+	var last sync.WaitGroup // what still needs the workspace
+	last.Go(func() { s.retro(updated) })
 	// Publishing talks to the ledger's server, so it runs in the background:
 	// closing a task must not wait on a network round trip.
 	if journal.PublishOnDone(s.cfg) {
-		go s.publishLedger(updated)
+		last.Go(func() { s.publishLedger(updated) })
 	}
 	// Done also closes every terminal and agent session of the task — after the
 	// rationale, which may still read their transcripts, and for the same reason
@@ -1510,7 +1575,45 @@ func (s *Server) setStatus(slug string, status store.Status) (*store.Task, error
 			log.Printf("task %s: auto stack down failed: %v", slug, err)
 		}
 	}
-	return updated, nil
+	if park {
+		go func() {
+			last.Wait()
+			s.park(slug)
+		}()
+	}
+	return updated, nil, nil
+}
+
+// park puts a Done task's code away and logs the outcome; the board shows it
+// too, from the task's record.
+func (s *Server) park(slug string) {
+	p, err := task.Park(s.cfg, s.st, slug)
+	if errors.Is(err, task.ErrNotDone) {
+		return // reopened before its turn came
+	}
+	if err != nil {
+		log.Printf("task %s: its code was not parked: %v", slug, err)
+		return
+	}
+	for _, r := range p.Repos {
+		log.Printf("task %s: parked %s at %s, uncommitted work on %q", slug, r.Name, r.Head, r.Pushed)
+	}
+	if n := len(p.Kept); n > 0 {
+		log.Printf("task %s: %d part(s) could not be parked and stay, the card says why", slug, n)
+	}
+}
+
+// resumeParks finishes what a restart interrupted.
+func (s *Server) resumeParks() {
+	tasks, err := s.st.List()
+	if err != nil {
+		return
+	}
+	for _, t := range tasks {
+		if t.Status == store.StatusDone && t.Parked != nil && t.Parked.Pending {
+			s.park(t.Slug)
+		}
+	}
 }
 
 // publishLedger publishes the task's rationale document to the ledger and
@@ -1783,6 +1886,7 @@ func (s *Server) background() {
 	// Folders may have been deleted while this was not running.
 	workspace.PruneStale(s.cfg)
 	go s.expireTrash()
+	go s.resumeParks()
 	go doctor.Refresh(s.cfg)
 	go s.watchPRs()
 	go s.qualityLoop() // config.json's quality schedule; idle without one

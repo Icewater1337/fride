@@ -156,7 +156,7 @@ func (h orchHost) SetStatus(slug, status string) error {
 			return err
 		}
 	}
-	_, err := h.s.setStatus(slug, store.Status(status))
+	_, _, err := h.s.setStatus(slug, store.Status(status))
 	return err
 }
 

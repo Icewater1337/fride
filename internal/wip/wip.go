@@ -27,7 +27,7 @@ func git(dir string, env []string, args ...string) (string, error) {
 		if msg == "" {
 			msg = err.Error()
 		}
-		return strings.TrimSpace(out.String()), fmt.Errorf("git %s: %s", strings.Join(args, " "), msg)
+		return strings.TrimSpace(out.String()), fmt.Errorf("git %s: %s", args[0], msg)
 	}
 	return strings.TrimSpace(out.String()), nil
 }
@@ -42,6 +42,14 @@ func git(dir string, env []string, args ...string) (string, error) {
 // history, and the caller would then lose it — untracked, staged or
 // committed alike; a submodule declared in .gitmodules is kept as a gitlink.
 func Commit(wt, head, message string) (string, error) {
+	return CommitAs(wt, head, message, []string{"GIT_AUTHOR_NAME=FrIDE", "GIT_AUTHOR_EMAIL=fride@localhost",
+		"GIT_COMMITTER_NAME=FrIDE", "GIT_COMMITTER_EMAIL=fride@localhost"})
+}
+
+// CommitAs is Commit with who the commit is by, as git's environment; what it
+// does not name comes from git's configuration. For a commit that leaves this
+// computer: a forge may refuse an author it does not know.
+func CommitAs(wt, head, message string, who []string) (string, error) {
 	others, err := git(wt, nil, "ls-files", "-z", "--others", "--exclude-standard")
 	if err != nil {
 		return "", err
@@ -84,9 +92,7 @@ func Commit(wt, head, message string) (string, error) {
 	if tree == headTree {
 		return "", nil
 	}
-	env = append(env, "GIT_AUTHOR_NAME=FrIDE", "GIT_AUTHOR_EMAIL=fride@localhost",
-		"GIT_COMMITTER_NAME=FrIDE", "GIT_COMMITTER_EMAIL=fride@localhost")
-	return git(wt, env, "commit-tree", tree, "-p", head, "-m", message)
+	return git(wt, append(env, who...), "commit-tree", tree, "-p", head, "-m", message)
 }
 
 // refuseGitlinks refuses a nested repository that is staged or committed

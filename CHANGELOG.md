@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Done parks a task's code, to free the disk: its worktrees are deleted, with
+  the dependencies and build output in them, and only the workspace's `.fride`
+  folder stays. Uncommitted work is first pushed to a branch of its own
+  (`wip/<task>-<commit>`), which the task names; what cannot be parked safely
+  stays, with the reason on the card. Moving the task out of Done brings the
+  code back and runs the setup steps again. `fride task park --all` does it for
+  tasks that are done already (`--dry-run` lists what it would push), and
+  `keepDoneCode` in config.json turns it off. Not under a companion.
+  `fride task status` now goes through a running `fride serve`, so it closes the
+  task's sessions and writes the rationale as the board does.
 - Buckets, the level above workspaces ([docs/BUCKETS.md](docs/BUCKETS.md)):
   "private", "work", each with its own environment, repositories, commit
   identity and logins, all in one window. Everything there is now is in the

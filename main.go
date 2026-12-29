@@ -92,6 +92,13 @@ the stack. How the stack runs is described in config.json (see SETUP.md).
   task service <task> <svc> <shared|task|off|default>
                                         how a container-backed service is provided
   task status <task> <open|in_progress|done>
+                                        done also parks the code (keepDoneCode in
+                                        config.json turns that off); any other status
+                                        brings it back
+  task park <task>|--all [--dry-run]    park the code of a done task, or of every done
+                                        one: uncommitted work is pushed to a branch
+                                        wip/…, the worktrees are deleted; --dry-run
+                                        lists what would be pushed and does nothing
   task hide|unhide <task>               take a task off the board (nothing is deleted)
   task move <task> <computer> [--stack] [--no-agent]
                                         continue the task on another computer: branches,
@@ -983,18 +990,10 @@ func cmdTask(cfg *config.Config, st *store.Store, args []string) {
 		if !store.ValidStatus(s) {
 			check(fmt.Errorf("invalid status %q", args[2]))
 		}
-		if s == store.StatusDone && !cfg.Settings.ReviewTabDisabled() {
-			check(review.CheckDone(cfg, t.Slug))
-		}
-		_, err = st.Update(t.Slug, func(t *store.Task) error { t.Status = s; return nil })
-		check(err)
-		if s == store.StatusDone {
-			if cur := stack.Get(cfg, t.Slug); cur.Up {
-				fmt.Println("task done — stopping the stack")
-				_, _ = stack.Down(cfg, t.Slug)
-			}
-		}
-		fmt.Printf("%s -> %s\n", t.Slug, s)
+		check(cmdTaskStatus(cfg, st, t, s))
+
+	case "park":
+		cmdTaskPark(cfg, st, args[1:])
 
 	case "hide", "unhide":
 		if len(args) < 2 {

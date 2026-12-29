@@ -120,6 +120,7 @@ func TestCompanionGuards(t *testing.T) {
 
 func TestCompanionAPI(t *testing.T) {
 	s, _, _ := testServer(t)
+	s.cfg.Settings.KeepDoneCode = false // it is the companion that keeps it
 	s.EnableCompanion()
 	defer s.companion.sender.Close()
 	h := s.guard(s.Routes())
@@ -206,6 +207,9 @@ func TestCompanionAPI(t *testing.T) {
 	code, out = call("POST", "/api/companion/tasks/feat-one/close", "")
 	if code != 200 || out["status"] != "done" {
 		t.Fatalf("close = %d %v", code, out)
+	}
+	if tk, err := s.st.Get("feat-one"); err != nil || tk.Parked != nil {
+		t.Errorf("a companion's closed task was parked before its export: %+v %v", tk, err)
 	}
 	if p, _ := out["rationale_path"].(string); p == "" || !strings.Contains(out["rationale"].(string), "feat one") {
 		t.Fatalf("close did not return the rationale: %v", out)

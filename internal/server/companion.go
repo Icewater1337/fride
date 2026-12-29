@@ -518,7 +518,7 @@ func (s *Server) companionClose(w http.ResponseWriter, slug string) {
 	err := s.evidenceGate(slug)
 	var t *store.Task
 	if err == nil {
-		t, err = s.setStatus(slug, store.StatusDone)
+		t, _, err = s.setStatus(slug, store.StatusDone)
 	}
 	if err != nil {
 		code := 400

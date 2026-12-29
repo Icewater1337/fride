@@ -212,6 +212,35 @@ the message is handed over and the task is left alone.
 
 The same is `POST /api/inbox` on the local API. See [docs/INBOX.md](docs/INBOX.md).
 
+## Done parks the code
+
+A finished task's worktrees hold gigabytes of dependencies and build output.
+Moving a task to Done therefore parks its code: once the rationale, the retro
+and the ledger are done with it, the worktrees are deleted, and the workspace
+keeps only its `.fride` folder.
+
+- **Uncommitted work**, untracked files included, becomes one commit on a new
+  branch `wip/<task>-<commit>` on `origin`; the card and the task name it. The
+  commit says `[skip ci]`. The task's own branch is neither moved nor pushed, so
+  an open pull request does not change. Commits you had not pushed stay on the
+  local branch.
+- **Files beside the worktrees** (plans, notes, samples) and local config you
+  edited in the workspace (`.env`) are never pushed. They move into
+  `.fride/parked`.
+- **Other ignored files are deleted**: that is the point for `node_modules` and
+  build output, and it holds for anything else git ignores.
+- **What cannot be parked stays**, and the card says why: a push that was
+  refused, a rebase in progress, an untracked file over 100 MB.
+
+Moving the task back to Open or In progress brings everything back, with the
+uncommitted work uncommitted again, and runs the setup steps (`npm ci`) anew.
+The `wip/` branch stays on `origin`; delete it when you no longer want it.
+
+`fride task park --all` does this for tasks that were done before; look at what
+it would push first with `--dry-run`. `"keepDoneCode": true` in config.json
+turns parking off. Under a companion it is off, as the companion archives closed
+tasks itself.
+
 ## Deleting a task, and taking it back
 
 *Delete task* (and `fride task rm`, and a delete from another computer of the

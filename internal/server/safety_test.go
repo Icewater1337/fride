@@ -51,6 +51,8 @@ func testServer(t *testing.T) (*Server, string, string) {
 		"profiles": map[string]any{"local": map[string]any{"services": map[string]any{}}},
 		// On, because most tests here exercise it; TestReviewOff covers the default.
 		"review": map[string]any{"tabDisabled": false},
+		// Parking runs in the background after Done; park_test.go turns it on.
+		"keepDoneCode": true,
 	}, "", "  ")
 	path := filepath.Join(state, "config.json")
 	if err := os.WriteFile(path, b, 0o644); err != nil {

@@ -154,6 +154,9 @@ func MemoryBudget(cfg *config.Config) mem.Budget {
 // services are launched; `Wait` follows them to ready.
 func Up(cfg *config.Config, slug string, opt UpOptions) (*Status, error) {
 	var warnings []string
+	if p := Opts(cfg, slug).Parked; p != nil && (p.Pending || len(p.Repos) > 0) {
+		return nil, fmt.Errorf("%s is done and its code is parked: move it back to In progress first, which brings the code back", slug)
+	}
 	// A stack that is running keeps the profile and scopes it was started
 	// with: switching under a running stack would start the new profile's
 	// services next to the old one's, on whatever ports each happens to hold.

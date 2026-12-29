@@ -64,6 +64,11 @@ type TaskOpts struct {
 		BaseRef string `json:"baseRef"`
 	} `json:"repos"`
 	GitIdentity string `json:"gitIdentity"`
+	// Parked: the code of a Done task was put away (store.Parked).
+	Parked *struct {
+		Pending bool       `json:"pending"`
+		Repos   []struct{} `json:"repos"`
+	} `json:"parked"`
 }
 
 // SidecarDir is the per-workspace metadata folder.

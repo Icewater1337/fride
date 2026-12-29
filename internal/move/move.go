@@ -167,8 +167,11 @@ func incomingWIP(slug, repo string) string { return "refs/fride/incoming-wip/" +
 // Snapshot records the task's state. The agent and the stack must already be
 // stopped: a snapshot of files something is still writing is not one.
 func Snapshot(cfg *config.Config, t *store.Task, from string) (*Manifest, error) {
+	if err := t.CodeHere(); err != nil {
+		return nil, err
+	}
 	m := &Manifest{Version: Version, Task: *t, From: from, Workspace: cfg.WorkspaceDir(t.Slug)}
-	m.Task.K = 0
+	m.Task.K, m.Task.Parked = 0, nil
 	for _, tr := range t.Repos {
 		wt := cfg.RepoDir(t.Slug, tr.Name)
 		if _, err := os.Stat(wt); err != nil {

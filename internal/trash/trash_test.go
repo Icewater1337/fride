@@ -83,9 +83,9 @@ func TestPlaceBranchIgnoresBranchesBelowIt(t *testing.T) {
 		}
 		g("branch", "feat/x", at)
 
-		b, created, note, err := placeBranch(repo, Repo{Branch: "feat", Head: head})
+		b, created, note, err := PlaceBranch(repo, Repo{Branch: "feat", Head: head})
 		if err != nil || b != "feat-restored" || !created {
-			t.Fatalf("same=%v: placeBranch = %q %v %q %v", same, b, created, note, err)
+			t.Fatalf("same=%v: PlaceBranch = %q %v %q %v", same, b, created, note, err)
 		}
 		if got := g("rev-parse", "refs/heads/feat-restored"); got != head {
 			t.Errorf("same=%v: feat-restored at %s, want %s", same, got, head)
