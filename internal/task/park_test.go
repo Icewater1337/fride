@@ -13,6 +13,7 @@ import (
 	"github.com/Icewater1337/fride/internal/stack"
 	"github.com/Icewater1337/fride/internal/store"
 	"github.com/Icewater1337/fride/internal/trash"
+	"golang.org/x/sys/unix"
 )
 
 func done(t *testing.T, st *store.Store, slug string) {
@@ -229,6 +230,38 @@ func TestReopenFetchesFromOrigin(t *testing.T) {
 	checkDirty(t, cfg.RepoDir(slug, "api"), "a")
 }
 
+// The fetch back runs as the task's git identity, as the push did: a private
+// origin may let no one else read it.
+func TestReopenFetchesAsTheTasksIdentity(t *testing.T) {
+	identity(t)
+	t.Setenv("FRIDE_GIT_IDENTITY", "")
+	cfg, st := trashHome(t, "api")
+	cfg.Settings.Git = &settings.Git{Identities: []settings.GitIdentity{{ID: "work", Kind: settings.GitHub, Host: "github.com"}}}
+	slug := newTask(t, cfg, st, "foo", "api").Slug
+	if _, err := st.Update(slug, func(t *store.Task) error { t.GitIdentity = "work"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	dirty(t, cfg.RepoDir(slug, "api"), "a")
+	park(t, cfg, st, slug)
+	main := cfg.Repos[0].Main
+	if err := os.RemoveAll(main); err != nil {
+		t.Fatal(err)
+	}
+	git(t, cfg.Home, "clone", "-q", "--no-local", "--single-branch", filepath.Join(cfg.Home, "origin", "api.git"), main)
+	// Not a local clone, which would hardlink the parked commit's objects
+	// along. And an origin that serves only the identity.
+	gate := filepath.Join(cfg.Home, "upload-pack")
+	writeFile(t, gate, "#!/bin/sh\n[ \"$FRIDE_GIT_IDENTITY\" = work ] || { echo who are you >&2; exit 1; }\nexec git-upload-pack \"$@\"\n")
+	if err := os.Chmod(gate, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git(t, main, "config", "remote.origin.uploadpack", gate)
+	if _, notes, err := Reopen(cfg, st, slug, store.StatusOpen); err != nil {
+		t.Fatalf("%v (%v)", err, notes)
+	}
+	checkDirty(t, cfg.RepoDir(slug, "api"), "a")
+}
+
 // Parking and reopening can be killed at any point; the record is written so
 // that the next attempt finishes the job without losing or doubling anything.
 func TestParkInterrupted(t *testing.T) {
@@ -326,5 +359,90 @@ func TestParkOnlyDone(t *testing.T) {
 	}
 	if _, err := os.Stat(cfg.RepoDir(slug, "api")); err != nil {
 		t.Error(err)
+	}
+}
+
+// A folder name is not always a valid ref name, and the ref of a parked
+// repository is not built from it unchanged.
+func TestParkARepositoryWhoseNameIsNoRef(t *testing.T) {
+	identity(t)
+	cfg, st := trashHome(t, "My App")
+	slug := newTask(t, cfg, st, "foo", "My App").Slug
+	dirty(t, cfg.RepoDir(slug, "My App"), "a")
+	p := park(t, cfg, st, slug)
+	if len(p.Kept) != 0 || len(p.Repos) != 1 || p.Repos[0].Name != "My App" {
+		t.Fatalf("parked %+v", p)
+	}
+	if _, notes, err := Reopen(cfg, st, slug, store.StatusOpen); err != nil {
+		t.Fatalf("%v (%v)", err, notes)
+	}
+	checkDirty(t, cfg.RepoDir(slug, "My App"), "a")
+	if refs := out(t, cfg.Repos[0].Main, "for-each-ref", "refs/fride/"); refs != "" {
+		t.Errorf("refs left behind: %s", refs)
+	}
+}
+
+// A workspace file that appeared while the task was parked does not leave
+// the one from before in parked/root, where it would stop the next park.
+func TestReopenOverAWorkspaceFileThatAppeared(t *testing.T) {
+	identity(t)
+	cfg, st := trashHome(t, "api")
+	slug := newTask(t, cfg, st, "foo", "api").Slug
+	ws := cfg.WorkspaceDir(slug)
+	writeFile(t, filepath.Join(ws, "PLAN.md"), "before\n")
+	park(t, cfg, st, slug)
+	writeFile(t, filepath.Join(ws, "PLAN.md"), "new\n")
+	_, notes, err := Reopen(cfg, st, slug, store.StatusOpen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, filepath.Join(ws, "PLAN.md")); got != "new\n" {
+		t.Errorf("PLAN.md = %q", got)
+	}
+	found, _ := filepath.Glob(filepath.Join(ws, ".fride", "parked", "found-root-*", "PLAN.md"))
+	if len(found) != 1 || readFile(t, found[0]) != "before\n" || !strings.Contains(strings.Join(notes, "\n"), found[0]) {
+		t.Errorf("found %v, notes %v", found, notes)
+	}
+	gone(t, filepath.Join(ws, ".fride", "parked", "root"))
+	if p := park(t, cfg, st, slug); len(p.Kept) != 0 {
+		t.Errorf("parked again: %+v", p)
+	}
+}
+
+// A park waiting for a Done task's retro and a delete of that task never run
+// at the same time, and a park after the delete finds nothing to put away.
+func TestDeleteWhileAParkWaits(t *testing.T) {
+	identity(t)
+	cfg, st := trashHome(t, "api")
+	slug := newTask(t, cfg, st, "foo", "api").Slug
+	dirty(t, cfg.RepoDir(slug, "api"), "a")
+	done(t, st, slug)
+	var free error = errors.New("not asked")
+	beforeTrash = func() {
+		f, err := os.Open(filepath.Join(cfg.RunDir(slug), "park.lock"))
+		if err != nil {
+			free = err
+			return
+		}
+		defer f.Close()
+		if free = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); free == nil {
+			_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
+		}
+	}
+	t.Cleanup(func() { beforeTrash = func() {} })
+	if _, _, err := Remove(cfg, st, slug, RemoveOptions{Force: true, Purge: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(free, unix.EWOULDBLOCK) {
+		t.Errorf("a park could start in the middle of the delete: %v", free)
+	}
+	if p, err := Park(cfg, st, slug); err == nil {
+		t.Errorf("parked a deleted task: %+v", p)
+	}
+	if refs := out(t, cfg.Repos[0].Main, "for-each-ref", "refs/fride/parked/"); refs != "" {
+		t.Errorf("refs left behind: %s", refs)
+	}
+	if got := out(t, filepath.Join(cfg.Home, "origin", "api.git"), "for-each-ref", "refs/heads/wip/"); got != "" {
+		t.Errorf("pushed: %s", got)
 	}
 }
