@@ -612,14 +612,22 @@ func unparkRoot(cfg *config.Config, slug string) (notes []string, err error) {
 	if err != nil {
 		return nil, err
 	}
+	// Left in root/, the one from before would stop the next park.
+	aside := parkedPath(cfg, slug, fmt.Sprintf("found-root-%d", time.Now().Unix()))
 	for _, e := range entries {
-		to := filepath.Join(cfg.WorkspaceDir(slug), e.Name())
-		if _, err := os.Lstat(to); err == nil {
-			notes = append(notes, fmt.Sprintf("%s is there already; the one from before is in %s", to, from))
-			continue
+		at := filepath.Join(cfg.WorkspaceDir(slug), e.Name())
+		to := at
+		if _, err := os.Lstat(at); err == nil {
+			if err := os.MkdirAll(aside, 0o700); err != nil {
+				return notes, err
+			}
+			to = filepath.Join(aside, e.Name())
 		}
 		if err := os.Rename(filepath.Join(from, e.Name()), to); err != nil {
 			return notes, err
+		}
+		if to != at {
+			notes = append(notes, fmt.Sprintf("%s is there already; the one from before is now %s", at, to))
 		}
 	}
 	// Only what is empty: os.Remove deletes nothing else.

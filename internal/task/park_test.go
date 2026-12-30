@@ -380,3 +380,30 @@ func TestParkARepositoryWhoseNameIsNoRef(t *testing.T) {
 		t.Errorf("refs left behind: %s", refs)
 	}
 }
+
+// A workspace file that appeared while the task was parked does not leave
+// the one from before in parked/root, where it would stop the next park.
+func TestReopenOverAWorkspaceFileThatAppeared(t *testing.T) {
+	identity(t)
+	cfg, st := trashHome(t, "api")
+	slug := newTask(t, cfg, st, "foo", "api").Slug
+	ws := cfg.WorkspaceDir(slug)
+	writeFile(t, filepath.Join(ws, "PLAN.md"), "before\n")
+	park(t, cfg, st, slug)
+	writeFile(t, filepath.Join(ws, "PLAN.md"), "new\n")
+	_, notes, err := Reopen(cfg, st, slug, store.StatusOpen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, filepath.Join(ws, "PLAN.md")); got != "new\n" {
+		t.Errorf("PLAN.md = %q", got)
+	}
+	found, _ := filepath.Glob(filepath.Join(ws, ".fride", "parked", "found-root-*", "PLAN.md"))
+	if len(found) != 1 || readFile(t, found[0]) != "before\n" || !strings.Contains(strings.Join(notes, "\n"), found[0]) {
+		t.Errorf("found %v, notes %v", found, notes)
+	}
+	gone(t, filepath.Join(ws, ".fride", "parked", "root"))
+	if p := park(t, cfg, st, slug); len(p.Kept) != 0 {
+		t.Errorf("parked again: %+v", p)
+	}
+}
