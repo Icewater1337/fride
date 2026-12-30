@@ -13,6 +13,7 @@ import (
 	"github.com/Icewater1337/fride/internal/stack"
 	"github.com/Icewater1337/fride/internal/store"
 	"github.com/Icewater1337/fride/internal/trash"
+	"golang.org/x/sys/unix"
 )
 
 func done(t *testing.T, st *store.Store, slug string) {
@@ -405,5 +406,43 @@ func TestReopenOverAWorkspaceFileThatAppeared(t *testing.T) {
 	gone(t, filepath.Join(ws, ".fride", "parked", "root"))
 	if p := park(t, cfg, st, slug); len(p.Kept) != 0 {
 		t.Errorf("parked again: %+v", p)
+	}
+}
+
+// A park waiting for a Done task's retro and a delete of that task never run
+// at the same time, and a park after the delete finds nothing to put away.
+func TestDeleteWhileAParkWaits(t *testing.T) {
+	identity(t)
+	cfg, st := trashHome(t, "api")
+	slug := newTask(t, cfg, st, "foo", "api").Slug
+	dirty(t, cfg.RepoDir(slug, "api"), "a")
+	done(t, st, slug)
+	var free error = errors.New("not asked")
+	beforeTrash = func() {
+		f, err := os.Open(filepath.Join(cfg.RunDir(slug), "park.lock"))
+		if err != nil {
+			free = err
+			return
+		}
+		defer f.Close()
+		if free = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); free == nil {
+			_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
+		}
+	}
+	t.Cleanup(func() { beforeTrash = func() {} })
+	if _, _, err := Remove(cfg, st, slug, RemoveOptions{Force: true, Purge: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(free, unix.EWOULDBLOCK) {
+		t.Errorf("a park could start in the middle of the delete: %v", free)
+	}
+	if p, err := Park(cfg, st, slug); err == nil {
+		t.Errorf("parked a deleted task: %+v", p)
+	}
+	if refs := out(t, cfg.Repos[0].Main, "for-each-ref", "refs/fride/parked/"); refs != "" {
+		t.Errorf("refs left behind: %s", refs)
+	}
+	if got := out(t, filepath.Join(cfg.Home, "origin", "api.git"), "for-each-ref", "refs/heads/wip/"); got != "" {
+		t.Errorf("pushed: %s", got)
 	}
 }

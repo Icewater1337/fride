@@ -146,6 +146,9 @@ var ErrKept = errors.New("workspace kept")
 // could not be put in the trash. Nothing was deleted then.
 var ErrNoCopy = errors.New("no restorable copy could be made")
 
+// beforeTrash is for a test to look in the middle of Remove.
+var beforeTrash = func() {}
+
 // RemoveOptions says how far Remove goes.
 type RemoveOptions struct {
 	// Force discards uncommitted work. The trash still has it.
@@ -165,15 +168,31 @@ type RemoveOptions struct {
 // The results say per repo what became of its worktree and branch, also when
 // a kept repo stops the removal; trashID is what `fride task restore` takes,
 // "" when no copy was kept.
+//
+// It holds the park lock throughout: a park that waited for the task's retro
+// would otherwise put worktrees away while they are copied and removed, and
+// one that comes after finds the task gone.
 func Remove(cfg *config.Config, st *store.Store, slug string, o RemoveOptions) (res []workspace.RemoveResult, trashID string, err error) {
+	lockErr := withParkLock(cfg, slug, func() error {
+		res, trashID, err = remove(cfg, st, slug, o)
+		return nil
+	})
+	if lockErr != nil {
+		return nil, "", lockErr
+	}
+	return res, trashID, err
+}
+
+func remove(cfg *config.Config, st *store.Store, slug string, o RemoveOptions) (res []workspace.RemoveResult, trashID string, err error) {
 	if _, err := stack.Down(cfg, slug); err != nil {
 		log.Printf("task %s: stack down during delete: %v", slug, err)
 	}
 	// The trash copies worktrees, and a parked task has none: they come back
 	// for the moment that takes.
-	if err := withParkLock(cfg, slug, func() error { _, _, err := unpark(cfg, st, slug); return err }); err != nil && !o.NoTrash {
+	if _, _, err := unpark(cfg, st, slug); err != nil && !o.NoTrash {
 		return nil, "", fmt.Errorf("%w: its parked code %v — nothing was deleted", ErrNoCopy, err)
 	}
+	beforeTrash()
 	var entry *trash.Entry
 	if !o.NoTrash {
 		t, err := st.Get(slug)
