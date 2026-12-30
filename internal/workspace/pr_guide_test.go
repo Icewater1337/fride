@@ -70,7 +70,7 @@ func TestEnsureGuideReplacesAnOutdatedPullRequestSection(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "CLAUDE.md")
-	before := "# Workspace old\n\n" + stackSection(cfg, "old") + commitSection + "\n"
+	before := "# Workspace old\n\n" + stackSection(cfg, "old") + splitSection + commitSection + "\n"
 	after := "\n## Exploring an idea, not a ticket?\n\nmy own note\n"
 	outdated := prHeading + "\n\nIt opens it as a draft. If it says the review round cap is reached, stop.\n"
 	if err := os.WriteFile(path, []byte(before+outdated+after), 0o644); err != nil {

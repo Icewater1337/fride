@@ -21,7 +21,8 @@ func TestWriteGuideTellsTheAgentHowToRunTheStack(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(filepath.Join(cfg.WorkspaceDir("t1"), "CLAUDE.md"))
-	for _, want := range []string{stackHeading, "fride stack up t1 --wait", "never by running", commitHeading, "git push -u origin HEAD"} {
+	for _, want := range []string{stackHeading, "fride stack up t1 --wait", "never by running", commitHeading, "git push -u origin HEAD",
+		splitHeading, "without asking first", "never let two change the same file", "start no others"} {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("guide lacks %q", want)
 		}
@@ -54,6 +55,9 @@ func TestEnsureGuideAppendsTheStackSectionOnce(t *testing.T) {
 	}
 	if n := strings.Count(got, commitHeading); n != 1 {
 		t.Errorf("commit section appears %d times, want 1", n)
+	}
+	if n := strings.Count(got, splitHeading); n != 1 {
+		t.Errorf("split section appears %d times, want 1", n)
 	}
 	if !strings.Contains(got, "fride stack up old") {
 		t.Errorf("section is not filled in for this slug:\n%s", got)

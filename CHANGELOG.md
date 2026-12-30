@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Agents split the work by default: the workspace guide tells them to hand
+  parts that do not need each other to sub-agents, at most three at a time and
+  without asking first. Workspaces that exist already get it when their next
+  agent session starts.
 - Done parks a task's code, to free the disk: its worktrees are deleted, with
   the dependencies and build output in them, and only the workspace's `.fride`
   folder stays. Uncommitted work is first pushed to a branch of its own

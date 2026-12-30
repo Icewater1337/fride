@@ -428,7 +428,7 @@ func WriteGuide(cfg *config.Config, slug string, names []string, agentKind, bran
 This folder is a FrIDE task workspace. Each subdirectory is a git worktree of
 one repository, all on the branch ` + "`" + branch + "`" + `: ` + strings.Join(names, ", ") + `.
 
-` + stackSection(cfg, slug) + commitSection + `
+` + stackSection(cfg, slug) + splitSection + commitSection + `
 ## Keep the decision log current
 
 This task produces a design-rationale document at the end, assembled from
@@ -620,6 +620,44 @@ Pushing a branch is neither opening nor merging a pull request; opening one
 still goes through ` + "`fride pr`" + ` below.
 `
 
+const splitHeading = "## Split the work"
+
+// splitSection makes handing parts of the work to sub-agents the default. Left
+// to themselves agents rarely do it, as their own instructions tell them to
+// hold back unless told otherwise. Its rules are what sharing one worktree and
+// one computer takes. A review stays the user's call (see prSection).
+const splitSection = `
+` + splitHeading + `
+
+In this workspace, parts of the work go to sub-agents (the Agent or Task tool)
+by default. This is a standing instruction: start them on your own initiative,
+without asking first or waiting to be told. Whenever the work has big parts that
+do not need each other's results, start one sub-agent per part, in one message,
+so that they run at the same time. Good parts to hand off:
+
+- a change to one repository or component, while another part is worked on
+- the same work on several files or folders, each with much to read or write
+- a long search or analysis across a repository you do not know yet
+- side work with much output: a failing test, a long log, trying an approach
+
+A sub-agent starts from nothing and reads everything again, so a part must be
+worth that: several minutes of work by itself. Do it yourself when you would be
+done sooner (a question, a small fix, reading a dozen files), when the parts
+build on each other, or when they change the same files.
+
+- Sub-agents share these worktrees and this branch. Give each one its own files
+  or folders, and never let two change the same file.
+- Brief each one in full, as it may see nothing of this conversation: the goal,
+  what you know already, what it may change, and what to report back.
+- Only you commit, push, start or stop the stack, and open pull requests. Read
+  what a sub-agent changed before you commit it, and record the decisions it
+  reports in the decision log.
+- They share this computer too: at most three at a time, and only one full build
+  or test suite at a time. The others run just the tests of what they changed.
+- Start none for a review the user did not ask for.
+- If you are a sub-agent yourself, do your part and start no others.
+`
+
 const stackHeading = "## Running the stack"
 
 // stackSection tells the agent which tool owns this workspace's stack. Without
@@ -647,10 +685,10 @@ Open the app on the entry URL ` + "`stack status`" + ` prints. Logs live in
 `
 }
 
-// EnsureGuide adds the stack and pull request sections to a guide written
-// before they existed, and brings an older pull request section up to date,
-// so older workspaces learn them the next time an agent starts in them. The
-// rest of the file is left as it is: it may have been edited by hand.
+// EnsureGuide adds the stack, split, commit and pull request sections to a
+// guide written before they existed, and brings all but the stack section up
+// to date, so older workspaces learn them the next time an agent starts in
+// them. The rest of the file is left as it is: it may have been edited by hand.
 func EnsureGuide(cfg *config.Config, slug, agentKind string) error {
 	path := filepath.Join(cfg.WorkspaceDir(slug), agent.GuideFile(agent.Normalize(agentKind)))
 	b, err := os.ReadFile(path)
@@ -664,11 +702,15 @@ func EnsureGuide(cfg *config.Config, slug, agentKind string) error {
 	// The pull request section follows what `fride pr` does, so an older one
 	// is replaced rather than left to describe what no longer happens.
 	s = replaceSection(s, prHeading, prSection+ciSection(cfg))
-	// So is the commit rule, so a workspace from before it changed gets the
-	// current one.
+	// So are the commit rule and how to split the work, so a workspace from
+	// before they changed gets the current ones.
 	s = replaceSection(s, commitHeading, commitSection)
+	s = replaceSection(s, splitHeading, splitSection)
 	if !strings.Contains(s, stackHeading) {
 		s += "\n" + stackSection(cfg, slug)
+	}
+	if !strings.Contains(s, splitHeading) {
+		s += splitSection
 	}
 	if !strings.Contains(s, commitHeading) {
 		s += commitSection
