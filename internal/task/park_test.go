@@ -229,6 +229,38 @@ func TestReopenFetchesFromOrigin(t *testing.T) {
 	checkDirty(t, cfg.RepoDir(slug, "api"), "a")
 }
 
+// The fetch back runs as the task's git identity, as the push did: a private
+// origin may let no one else read it.
+func TestReopenFetchesAsTheTasksIdentity(t *testing.T) {
+	identity(t)
+	t.Setenv("FRIDE_GIT_IDENTITY", "")
+	cfg, st := trashHome(t, "api")
+	cfg.Settings.Git = &settings.Git{Identities: []settings.GitIdentity{{ID: "work", Kind: settings.GitHub, Host: "github.com"}}}
+	slug := newTask(t, cfg, st, "foo", "api").Slug
+	if _, err := st.Update(slug, func(t *store.Task) error { t.GitIdentity = "work"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	dirty(t, cfg.RepoDir(slug, "api"), "a")
+	park(t, cfg, st, slug)
+	main := cfg.Repos[0].Main
+	if err := os.RemoveAll(main); err != nil {
+		t.Fatal(err)
+	}
+	git(t, cfg.Home, "clone", "-q", "--no-local", "--single-branch", filepath.Join(cfg.Home, "origin", "api.git"), main)
+	// Not a local clone, which would hardlink the parked commit's objects
+	// along. And an origin that serves only the identity.
+	gate := filepath.Join(cfg.Home, "upload-pack")
+	writeFile(t, gate, "#!/bin/sh\n[ \"$FRIDE_GIT_IDENTITY\" = work ] || { echo who are you >&2; exit 1; }\nexec git-upload-pack \"$@\"\n")
+	if err := os.Chmod(gate, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git(t, main, "config", "remote.origin.uploadpack", gate)
+	if _, notes, err := Reopen(cfg, st, slug, store.StatusOpen); err != nil {
+		t.Fatalf("%v (%v)", err, notes)
+	}
+	checkDirty(t, cfg.RepoDir(slug, "api"), "a")
+}
+
 // Parking and reopening can be killed at any point; the record is written so
 // that the next attempt finishes the job without losing or doubling anything.
 func TestParkInterrupted(t *testing.T) {
