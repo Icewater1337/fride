@@ -2,6 +2,8 @@ package task
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -12,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/Icewater1337/fride/internal/config"
 	"github.com/Icewater1337/fride/internal/gitid"
@@ -217,7 +220,7 @@ func parkRepo(cfg *config.Config, t *store.Task, repo config.Repo, p *store.Park
 	r := store.ParkedRepo{Name: repo.Name, Head: head,
 		// With when the task was made: two FrIDE homes can share a repository,
 		// and a slug.
-		Ref: fmt.Sprintf("refs/fride/parked/%s-%d/%s", t.Slug, t.Created.Unix(), repo.Name)}
+		Ref: fmt.Sprintf("refs/fride/parked/%s-%d/%s", t.Slug, t.Created.Unix(), refName(repo.Name))}
 	if ref, err := gitIn(wt, nil, "symbolic-ref", "--quiet", "HEAD"); err == nil {
 		r.Branch = strings.TrimPrefix(ref, "refs/heads/")
 	}
@@ -289,6 +292,21 @@ func Uncommitted(cfg *config.Config, t *store.Task) map[string][]string {
 		}
 	}
 	return out
+}
+
+// refName is a repository's name as a part of a ref: a folder name may hold
+// what a ref may not (a space, "..", a trailing ".lock"). The hash keeps two
+// names that read alike apart; reopening uses the ref the task stored, so one
+// parked under the plain name still comes back.
+func refName(name string) string {
+	sum := sha256.Sum256([]byte(name))
+	safe := strings.Map(func(r rune) rune {
+		if r < 0x80 && (unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_') {
+			return r
+		}
+		return '-'
+	}, name)
+	return safe + "-" + hex.EncodeToString(sum[:4])
 }
 
 func pinned(r store.ParkedRepo) string {

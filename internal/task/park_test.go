@@ -360,3 +360,23 @@ func TestParkOnlyDone(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// A folder name is not always a valid ref name, and the ref of a parked
+// repository is not built from it unchanged.
+func TestParkARepositoryWhoseNameIsNoRef(t *testing.T) {
+	identity(t)
+	cfg, st := trashHome(t, "My App")
+	slug := newTask(t, cfg, st, "foo", "My App").Slug
+	dirty(t, cfg.RepoDir(slug, "My App"), "a")
+	p := park(t, cfg, st, slug)
+	if len(p.Kept) != 0 || len(p.Repos) != 1 || p.Repos[0].Name != "My App" {
+		t.Fatalf("parked %+v", p)
+	}
+	if _, notes, err := Reopen(cfg, st, slug, store.StatusOpen); err != nil {
+		t.Fatalf("%v (%v)", err, notes)
+	}
+	checkDirty(t, cfg.RepoDir(slug, "My App"), "a")
+	if refs := out(t, cfg.Repos[0].Main, "for-each-ref", "refs/fride/"); refs != "" {
+		t.Errorf("refs left behind: %s", refs)
+	}
+}
