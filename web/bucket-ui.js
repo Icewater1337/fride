@@ -295,7 +295,7 @@ const TOKEN_HELP = {
 // signInForm draws the choice of a git login into host. on.change is called
 // whenever what it holds changes; the login is in form.done then.
 function signInForm(host, { fixed, onChange }) {
-  const form = { kind: fixed ? fixed.kind : 'github', host: fixed ? fixed.host : 'github.com', way: 'browser', id: '', done: null, gen: 0 };
+  const form = { kind: fixed ? fixed.kind : 'github', host: fixed ? fixed.host : 'github.com', way: fixed && fixed.kind === 'generic' ? 'token' : 'browser', id: '', done: null, gen: 0 };
   let clientID = '';
   // What the companion holds (docs/COMPANION.md), if there is one.
   let given = [];
@@ -358,7 +358,7 @@ function signInForm(host, { fixed, onChange }) {
       segmented(ways, choice, form.way, w => { form.way = w; reset(); });
       host.appendChild(ways);
     }
-    if (byCompanion()) companionPart(byCompanion()); else if (form.way === 'token') tokenPart(); else browserPart();
+    if (byCompanion()) companionPart(byCompanion()); else if (form.way === 'token' || form.kind === 'generic') tokenPart(); else browserPart(); // generic has no browser sign-in
     if (extra) say(extra);
   }
 
