@@ -29,7 +29,7 @@ var everyBucket = []string{
 	"ports.ubuntu.com", "ports.ubuntu.com:80", // Ubuntu on ARM
 	"registry-1.docker.io", "auth.docker.io", "index.docker.io",
 	"production.cloudflare.docker.com", "production.cloudfront.docker.com", // where Docker Hub sends downloads: one or the other
-	"dl-cdn.alpinelinux.org", // packages for the many images built on Alpine
+	"dl-cdn.alpinelinux.org", "cdn.alpinelinux.org", // packages for the many images built on Alpine
 }
 
 // gitHubHosts are what git, gh and downloads of github.com need.
