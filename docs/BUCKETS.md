@@ -172,7 +172,7 @@ ports and logins. From in there:
   through the hosts of the bucket's logins, secrets and repositories, the ones you name
   in `network`, and those every bucket gets: the services of Claude and OpenAI,
   the registries of Go, npm, PyPI, Rust and Docker Hub, and the package servers
-  of Debian and Ubuntu. No port of this computer
+  of Debian, Ubuntu and Alpine. No port of this computer
   is among them: not the front's, not another bucket's, not your database's.
   Nor can one be named in `network`.
 - **Git logins.** The token stays outside. In the bucket there is a
