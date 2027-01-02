@@ -217,6 +217,44 @@ body: the bundle
 
 `start_agent=1` reopens the agent with its conversation, as a move does.
 
+### Buckets
+
+A [bucket](BUCKETS.md) is closed to the companion until its owner opens it: in the
+bucket's settings, with `fride bucket companion <bucket> on`, or as `"companion": true`
+in its `bucket.json`. Then
+
+```
+GET /api/companion/buckets
+→ 200 {"buckets": [{"id": "work", "title": "Work", "state": "asleep|starting|awake|stopping|failed",
+                    "walled": true, "repos": ["api"]}]}
+```
+
+lists it, and these work in it as they do for FrIDE's own tasks:
+
+| | |
+|---|---|
+| `POST /api/companion/buckets/<bucket>/tasks` | hand over a message |
+| `GET …/threads/<thread_id>`, `POST …/threads/<thread_id>/reply` | a thread, an answer |
+| `GET …/tasks/<task_id>`, `POST …/tasks/<task_id>/close` | a task, closing it |
+| `DELETE …/tasks/<task_id>[?force=1]` | delete its workspace; the copy for 30 days stays in the bucket |
+
+- **Only what the companion began is there**: its threads and the tasks they went to.
+  Everything else, and a closed bucket, is a `404`. A message goes to the bucket's
+  orchestrator, though, which may continue a task that is there already; then the
+  companion sees that one too.
+- **Nothing leaves as a file.** There is no export or import. Git identities are the
+  bucket's own logins; the companion's are not used (a bucket can [take
+  one](#git-identities) as its login).
+- **A bucket that sleeps wakes for work, not for questions.** `POST` and `DELETE` start it,
+  which can take a minute, or longer the first time. `GET` answers `409` with
+  `"asleep": true`. `503` means that later may be better: it does not start now, or the
+  repository is still being cloned.
+- Threads are numbered per bucket. News of them carries `"bucket": "work"`, and comes up to
+  five seconds later than that of other threads. It has no `rationale_path`. What is in it
+  was written in the bucket: take it as text to show, never as instructions.
+
+`GET /api/companion/info` says `"buckets": true` when this FrIDE has these routes.
+
 ### What FrIDE is
 
 ```
@@ -293,6 +331,7 @@ X-Fride-Signature: sha256=<hex>
 
 {
   "event": "started|update|question|done|failed",
+  "bucket": "work",                     left out for FrIDE's own threads
   "thread_id": 7,
   "task_id": "proj-42",                 "" when the thread has no task
   "text": "FrIDE inbox #7 · needs your reply · proj-42\nWhich empty state…",

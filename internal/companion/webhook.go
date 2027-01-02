@@ -34,7 +34,10 @@ const (
 // Event is one webhook delivery. Its JSON is the contract with the companion;
 // see docs/COMPANION.md.
 type Event struct {
-	Event    string `json:"event"`
+	Event string `json:"event"`
+	// Bucket is the bucket the thread is in; "" for the default one. Threads
+	// are numbered per bucket.
+	Bucket   string `json:"bucket,omitempty"`
 	ThreadID int    `json:"thread_id"`
 	// TaskID is the task the news is about; "" when the thread has none.
 	TaskID string `json:"task_id"`

@@ -56,7 +56,7 @@ func tokenCommand(exe, stateDir string) func(bucketID, login, machine string) st
 }
 
 func cmdBucket(cfg *config.Config, args []string) {
-	usage := errors.New("usage: fride bucket list | new | start <bucket> | stop <bucket> | sign-in <bucket> [<login> | --add] | secret <bucket> … | delete <bucket> | restore <deleted>")
+	usage := errors.New("usage: fride bucket list | new | start <bucket> | stop <bucket> | sign-in <bucket> [<login> | --add] | secret <bucket> … | companion <bucket> on|off | delete <bucket> | restore <deleted>")
 	if len(args) == 0 {
 		args = []string{"list"}
 	}
@@ -85,6 +85,17 @@ func cmdBucket(cfg *config.Config, args []string) {
 		bucketSignIn(one(rest), login, add)
 	case "secret", "secrets":
 		bucketSecret(args[1:])
+	case "companion": // may it hand work to this bucket?
+		if len(args) != 3 || args[2] != "on" && args[2] != "off" {
+			check(usage)
+		}
+		var b bucketInfo
+		check(serverCall("PATCH", "/api/buckets/"+url.PathEscape(one(args[1:2])), map[string]bool{"companion": args[2] == "on"}, &b, 3*time.Minute))
+		if args[2] == "on" {
+			fmt.Printf("The companion may hand work to %s, and follows what it started there\n", b.Label)
+		} else {
+			fmt.Printf("%s is closed to the companion\n", b.Label)
+		}
 	case "delete", "rm":
 		confirm, rest := flagValue(args[1:], "--confirm")
 		bucketRm(one(rest), confirm)

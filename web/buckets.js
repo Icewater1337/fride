@@ -23,7 +23,7 @@ function awakeBuckets() { return otherBuckets().filter(b => b.state === 'awake')
 async function loadBuckets() {
   // A server without buckets (an older one behind a new page) has only itself.
   // One that does not answer still has what it had.
-  try { buckets.list = (await api.get('/api/buckets')).buckets || []; }
+  try { const a = await api.get('/api/buckets'); buckets.list = a.buckets || []; buckets.companion = !!a.companion; }
   catch (e) { if (e.status !== 404) return; buckets.list = []; }
   // Its script comes after app.js, which may be asking already.
   if (typeof renderBucketPick === 'function') renderBucketPick();

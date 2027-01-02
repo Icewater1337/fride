@@ -605,8 +605,16 @@ async function openBucketDialog(b) {
     more.network.placeholder = 'registry.example.com';
     more.idle = textInput(b.idle_stop_minutes === undefined || b.idle_stop_minutes === null ? '' : String(b.idle_stop_minutes), '30');
     more.idle.inputMode = 'numeric';
+    // Shown where a companion runs this FrIDE, and where one was let in before.
+    if (buckets.companion || b.companion) {
+      more.companion = el('input');
+      more.companion.type = 'checkbox';
+      more.companion.checked = !!b.companion;
+    }
     section('More', b.isolated ? field('Other servers it may reach, one per line', more.network, 'A bucket reaches its git servers, its agents\' services and the usual package registries. Everything else is closed.') : null,
-      field('Goes to sleep after so many quiet minutes', more.idle, '0 keeps it awake.'));
+      field('Goes to sleep after so many quiet minutes', more.idle, '0 keeps it awake.'),
+      more.companion ? elt('label', 'checkline', more.companion, el('span', null, 'The companion may hand work to this bucket'),
+        el('span', 'hint', 'It hears of what it started here. What else is in the bucket it cannot see.')) : null);
   }
 
   const summary = el('div', 'bucket-check');
@@ -675,6 +683,7 @@ async function openBucketDialog(b) {
     const idle = more.idle.value.trim();
     if (idle && !/^\d+$/.test(idle)) throw new Error('The quiet minutes have to be a number.');
     w.idle_stop_minutes = idle ? Number(idle) : null;
+    if (more.companion) w.companion = more.companion.checked;
     await api.patch(bucketURL(b), w);
     pop.classList.add('hidden');
     toast('Saved.', 'ok');

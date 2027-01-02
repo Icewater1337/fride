@@ -63,6 +63,10 @@ type engineView struct {
 	used   time.Time     // when somebody last did something in the bucket
 	// checked is when its logins were last tried at their servers.
 	checked time.Time
+	// news is the last piece of its news that went to the companion, and
+	// newsOf the run of the engine that counted it.
+	news   int64
+	newsOf string
 }
 
 // EnableBuckets makes this server the front of m's buckets.
@@ -210,6 +214,8 @@ func (s *Server) refreshSlots(last string) {
 type engineSync struct {
 	// Busy are the slots held outside the bucket, by who holds them.
 	Busy map[int]string `json:"busy"`
+	// News is the last piece of the companion's news the front has had.
+	News int64 `json:"news,omitempty"`
 }
 
 // engineInfo is what the engine answers.
@@ -223,6 +229,8 @@ type engineInfo struct {
 	Repos   []engineRepo  `json:"repos"`
 	// Problems are secrets the engine could not hand on, and why.
 	Problems []string `json:"problems,omitempty"`
+	// News is for the companion, until the front says that it has it.
+	News []engineNews `json:"news,omitempty"`
 }
 
 // engineRepo is a repository of a bucket and how far its clone is.
@@ -252,7 +260,7 @@ func (s *Server) syncEngine(ctx context.Context, e *bucket.Engine) error {
 	}
 	var info engineInfo
 	r := s.buckets.remote(e)
-	if err := r.callCtx(ctx, r.client, "POST", "/engine/sync", engineSync{Busy: busy}, &info); err != nil {
+	if err := r.callCtx(ctx, r.client, "POST", "/engine/sync", engineSync{Busy: busy, News: s.buckets.hadNews(e)}, &info); err != nil {
 		return err
 	}
 	if len(info.Repos) > maxRepos {
@@ -280,9 +288,21 @@ func (s *Server) syncEngine(ctx context.Context, e *bucket.Engine) error {
 	if info.Working > 0 || info.Stacks > 0 || info.Busy {
 		v.used = time.Now()
 	}
+	s.relayNews(e, v, info.News)
+	info.News = nil // no business of the UI
 	v.info, v.synced = info, time.Now()
 	b.mu.Unlock()
 	return nil
+}
+
+// hadNews is the last piece of an engine's news the companion has had.
+func (b *bucketsState) hadNews(e *bucket.Engine) int64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if v := b.viewLocked(e.Bucket); v.newsOf == e.Key {
+		return v.news
+	}
+	return 0
 }
 
 func btoi(b bool) int {
@@ -686,7 +706,7 @@ func (s *Server) handleBuckets(w http.ResponseWriter, r *http.Request) {
 			for _, v := range m.List() {
 				out = append(out, s.bucketView(v))
 			}
-			writeJSON(w, 200, map[string]any{"buckets": out, "runsHere": m.Owner()})
+			writeJSON(w, 200, map[string]any{"buckets": out, "runsHere": m.Owner(), "companion": s.companion != nil})
 		case http.MethodPost:
 			s.createBucket(w, r)
 		default:

@@ -116,8 +116,11 @@ type Bucket struct {
 	MemoryMB int `json:"memory_mb,omitempty"`
 	// IdleStopMinutes puts the bucket to sleep after that many idle minutes;
 	// nil is DefaultIdleStop, 0 is never.
-	IdleStopMinutes *int      `json:"idle_stop_minutes,omitempty"`
-	Created         time.Time `json:"created,omitzero"`
+	IdleStopMinutes *int `json:"idle_stop_minutes,omitempty"`
+	// Companion lets the companion hand work to this bucket and follow it
+	// (docs/COMPANION.md). Closed unless its owner says otherwise.
+	Companion bool      `json:"companion,omitempty"`
+	Created   time.Time `json:"created,omitzero"`
 }
 
 var (
@@ -230,7 +233,7 @@ func (b Bucket) validateDefault() error {
 		return errors.New("the default bucket runs here")
 	}
 	if len(b.Repos) > 0 || b.Commit != (Person{}) || len(b.Git.Identities) > 0 || b.Git.Default != "" ||
-		len(b.Network) > 0 || b.MemoryMB != 0 || b.IdleStopMinutes != nil {
+		len(b.Network) > 0 || b.MemoryMB != 0 || b.IdleStopMinutes != nil || b.Companion {
 		return errors.New("only the title and the color of the default bucket are set here; the rest is in config.json")
 	}
 	return nil
