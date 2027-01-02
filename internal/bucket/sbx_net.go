@@ -15,12 +15,18 @@ import (
 
 // everyBucket are the hosts any bucket in a sandbox may reach: the agents'
 // own services, and the public registries builds download from. Everything
-// else is the bucket's to name (Bucket.Network).
+// else is the bucket's to name (Bucket.Network). The package servers of Debian
+// and Ubuntu are asked without encryption, as apt is set up there: it checks
+// their signatures itself.
 var everyBucket = []string{
 	"api.anthropic.com", "platform.claude.com",
 	"api.openai.com", "auth.openai.com", "chatgpt.com",
 	"proxy.golang.org", "sum.golang.org", "storage.googleapis.com",
 	"registry.npmjs.org", "pypi.org", "files.pythonhosted.org",
+	"index.crates.io", "static.crates.io", "static.rust-lang.org",
+	"deb.debian.org", "deb.debian.org:80", "security.debian.org", "security.debian.org:80",
+	"archive.ubuntu.com", "archive.ubuntu.com:80", "security.ubuntu.com", "security.ubuntu.com:80",
+	"ports.ubuntu.com", "ports.ubuntu.com:80", // Ubuntu on ARM
 	"registry-1.docker.io", "auth.docker.io", "index.docker.io", "production.cloudflare.docker.com",
 }
 

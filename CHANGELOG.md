@@ -23,7 +23,8 @@
   bucket `default`, which is this FrIDE itself; updating moves and converts
   nothing, and the previous release still starts on the same folder. A bucket
   runs in a virtual machine of Docker Sandboxes: no files, ports or logins of
-  this computer or of another bucket, and only the hosts it names. Its git
+  this computer or of another bucket, and only the hosts it names. The package
+  servers of the usual languages, of Debian and of Ubuntu are open to all. Its git
   tokens stay outside. Panels reach only the bucket they were made in.
   A new bucket asks for its git login, by a direct sign-in with GitHub or
   GitLab, with an access token, or by the identity a companion set, and for who
