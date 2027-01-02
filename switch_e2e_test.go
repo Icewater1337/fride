@@ -111,7 +111,9 @@ func TestSwitchFromTheLastRelease(t *testing.T) {
 		}
 		cmd := exec.Command("curl", "-s", "-H", "Authorization: Bearer "+pair.Token, f.url("/api/companion/info"))
 		out, _ := cmd.Output()
-		l.Info = regexp.MustCompile(`"version":"[^"]*",?`).ReplaceAllString(string(out), "")
+		// What a version adds to its description of itself is no change to a
+		// companion, which looks for what it knows.
+		l.Info = regexp.MustCompile(`"(version":"[^"]*"|buckets":true),?`).ReplaceAllString(string(out), "")
 		return l
 	}
 	f.stop()
