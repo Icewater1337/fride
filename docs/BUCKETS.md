@@ -28,9 +28,10 @@ last seen, marked *asleep*, and opening one starts the bucket. It goes back to
 sleep after half an hour in which no agent worked, no stack ran and nobody was
 at one of its tasks (`idle_stop_minutes`; 0 never).
 
-Every bucket has an orchestrator of its own. Three things know only the tasks of
-`default` so far: messages from outside ([INBOX.md](INBOX.md)), a
-[companion](COMPANION.md), and the other computers of a [fleet](FLEET.md).
+Every bucket has an orchestrator of its own. Two things know only the tasks of
+`default` so far: messages from outside ([INBOX.md](INBOX.md)) and the other computers
+of a [fleet](FLEET.md). A [companion](COMPANION.md#buckets) reaches the buckets you open
+for it, and there only what it started itself.
 
 ## Making one
 
@@ -274,6 +275,7 @@ They talk to the running `fride serve`.
 | `fride bucket start`, `stop <bucket>` | wake it, put it to sleep |
 | `fride bucket sign-in <bucket> [<login>]` | sign in again; with `--add` at another server |
 | `fride bucket secret <bucket> [set\|rm …]` | list its secrets, set or remove one; `--help` lists the kinds |
+| `fride bucket companion <bucket> on`, `off` | may the companion hand work to it? No, unless you say so |
 | `fride bucket delete <bucket>`, `restore <deleted>` | |
 | `fride task new --bucket <bucket> <name> [<repo>…]` | a task in it |
 | `fride task move <task> @<bucket> [--conversation] [--add-repos]` | |

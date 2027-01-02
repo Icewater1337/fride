@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -412,6 +413,9 @@ func TestBucketsSideBySide(t *testing.T) {
 		if n := len(board()); n != 3 {
 			t.Errorf("%v: the board has %d buckets", mode, n)
 		}
+		if mode[0] == "--under-fridolin" {
+			companionInBuckets(t, bin, home, f)
+		}
 	}
 	for at := range places {
 		prefix := "/api/tasks"
@@ -419,6 +423,85 @@ func TestBucketsSideBySide(t *testing.T) {
 			prefix = "/api/node/" + at + "/tasks"
 		}
 		f.call("POST", prefix+"/fix-login/stack/down", nil, nil)
+	}
+}
+
+// companionInBuckets: a program that runs this FrIDE reaches the bucket that
+// was opened for it, over the real engine, and the other one not at all.
+func companionInBuckets(t *testing.T, bin, home string, f *front) {
+	t.Helper()
+	// Without an agent the message cannot be read, which is news too.
+	events := make(chan map[string]any, 16)
+	hook := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		var e map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&e)
+		select {
+		case events <- e:
+		default:
+		}
+	}))
+	t.Cleanup(hook.Close)
+	cmd := exec.Command(bin, "pair-companion", "--json")
+	cmd.Env = append(os.Environ(), "FRIDE_HOME="+home)
+	raw, err := cmd.Output()
+	var code struct {
+		Code string `json:"code"`
+	}
+	if err != nil || json.Unmarshal(raw, &code) != nil {
+		t.Fatalf("pair-companion: %v %s", err, raw)
+	}
+	var paired struct {
+		Token string `json:"token"`
+	}
+	f.call("POST", "/api/companion/pair", map[string]string{"code": code.Code, "webhook_url": hook.URL}, &paired)
+	ask := func(method, path string, in any) (int, map[string]any) {
+		var body io.Reader
+		if in != nil {
+			b, _ := json.Marshal(in)
+			body = bytes.NewReader(b)
+		}
+		req, _ := http.NewRequest(method, f.url("/api/companion/buckets"+path), body)
+		req.Header.Set("Authorization", "Bearer "+paired.Token)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		out := map[string]any{}
+		_ = json.NewDecoder(res.Body).Decode(&out)
+		return res.StatusCode, out
+	}
+	msg := map[string]any{"message": "say hello", "repos": []string{"app"}, "ref": "one"}
+	if code, _ := ask("POST", "/work/tasks", msg); code != 404 {
+		t.Errorf("a closed bucket takes work: %d", code)
+	}
+	f.call("PATCH", "/api/buckets/work", map[string]any{"companion": true}, nil)
+	f.call("POST", "/api/buckets/work/stop", nil, nil)
+	if _, out := ask("GET", "", nil); len(out["buckets"].([]any)) != 1 {
+		t.Errorf("open to the companion: %v", out)
+	}
+	if code, out := ask("GET", "/work/threads/1", nil); code != 409 || out["asleep"] != true {
+		t.Errorf("reading a bucket that sleeps: %d %v", code, out)
+	}
+	code1, out := ask("POST", "/work/tasks", msg)
+	if code1 != 202 || f.bucket("work").State != "awake" {
+		t.Fatalf("work for a bucket that sleeps: %d %v, it is %s", code1, out, f.bucket("work").State)
+	}
+	if code, out := ask("GET", "/work/threads/1", nil); code != 200 || out["thread_id"] != 1.0 {
+		t.Errorf("its thread: %d %v", code, out)
+	}
+	for _, path := range []string{"/work/tasks/fix-login", "/private/threads/1", "/work/tasks/fix-login/export"} {
+		if code, _ := ask("GET", path, nil); code != 404 {
+			t.Errorf("GET %s = %d, want 404", path, code)
+		}
+	}
+	select {
+	case e := <-events:
+		if e["bucket"] != "work" || e["thread_id"] != 1.0 {
+			t.Errorf("news: %v", e)
+		}
+	case <-time.After(60 * time.Second):
+		t.Error("no news of the thread in the bucket")
 	}
 }
 

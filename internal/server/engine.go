@@ -54,6 +54,12 @@ type engineState struct {
 	hand    *handed.Hand
 	clones  map[string]*engineRepo // by folder name
 	deaf    int                    // rounds without a word from the front
+
+	// told is which threads have announced themselves to the companion, and
+	// news what waits for the front to take along to it.
+	told    *companionState
+	news    []engineNews
+	newsSeq int64
 }
 
 // deafTicks times deafRound is how long an engine waits for its front. The
@@ -99,7 +105,7 @@ func RunEngine(in io.Reader, out io.Writer, version string) error {
 		return fail(err)
 	}
 	e := &engineState{key: hello.Key, stop: make(chan struct{}), repos: hello.Repos,
-		busy: map[int]string{}, clones: map[string]*engineRepo{}}
+		busy: map[int]string{}, clones: map[string]*engineRepo{}, told: &companionState{started: map[int]bool{}}}
 	if err := e.settle(stateDir, hello); err != nil {
 		return fail(err)
 	}
@@ -398,6 +404,7 @@ func (s *Server) engineRoutes() http.Handler {
 	mux.HandleFunc("/engine/idle", s.handleEngineIdle)
 	mux.HandleFunc("/engine/bucket", s.handleEngineBucket)
 	mux.HandleFunc("/engine/stop", s.handleEngineStop)
+	mux.HandleFunc("/engine/companion/", s.handleEngineCompanion)
 	return mux
 }
 
@@ -412,7 +419,7 @@ func (s *Server) handleEngineSync(w http.ResponseWriter, r *http.Request) {
 	e.mu.Lock()
 	e.deaf = 0
 	e.busy = req.Busy
-	info := engineInfo{Repos: []engineRepo{}, Problems: e.hand.Problems()}
+	info := engineInfo{Repos: []engineRepo{}, Problems: e.hand.Problems(), News: e.newsAfter(req.News)}
 	for _, c := range e.clones {
 		info.Repos = append(info.Repos, *c)
 		info.Busy = info.Busy || c.State == cloning

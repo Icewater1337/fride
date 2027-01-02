@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Companion: it can hand work to a bucket that you open for it (the bucket's
+  settings, or `fride bucket companion <bucket> on`), follow it there, answer
+  questions and close it. It sees only what it started, takes no files out,
+  and a bucket that sleeps wakes for it. Every bucket is closed unless you
+  open it ([docs/COMPANION.md](docs/COMPANION.md#buckets)).
 - Done parks a task's code, to free the disk: its worktrees are deleted, with
   the dependencies and build output in them, and only the workspace's `.fride`
   folder stays. Uncommitted work is first pushed to a branch of its own

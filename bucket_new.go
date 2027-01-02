@@ -468,6 +468,9 @@ func bucketLs(w io.Writer) {
 			wall = "not isolated"
 		}
 		fmt.Fprintf(w, "%-20s %-10s %-14s %5d  %s\n", b.ID, b.State, wall, b.Tasks, b.Label)
+		if b.Companion {
+			fmt.Fprintf(w, "    the companion may hand work to it\n")
+		}
 		if b.Error != "" {
 			fmt.Fprintf(w, "    ! %s\n", b.Error)
 		}

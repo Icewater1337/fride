@@ -72,10 +72,18 @@ func (s *Server) companionWebhook() string {
 // companionNote turns an inbox note into a webhook event and queues it. It
 // never blocks: the note is delivered, or retried, by the sender's own loop.
 func (s *Server) companionNote(n orchestrator.Note) {
-	c := s.companion
-	if c == nil || s.companionWebhook() == "" {
+	if s.engine != nil {
+		s.keepNews(n)
 		return
 	}
+	if s.companion == nil || s.companionWebhook() == "" {
+		return
+	}
+	s.companion.sender.Send(s.companionEvent(s.companion, n))
+}
+
+// companionEvent is a note as the companion gets it.
+func (s *Server) companionEvent(c *companionState, n orchestrator.Note) companion.Event {
 	c.mu.Lock()
 	ev := companion.EventFor(n.Thread.Status, c.started[n.Thread.ID])
 	if ev == companion.EventQuestion && !n.Asks {
@@ -115,7 +123,7 @@ func (s *Server) companionNote(n orchestrator.Note) {
 		// them were closed, and a follow-up of the first is no less work.
 		e.Followups = s.followups(n.Thread.Tasks...)
 	}
-	c.sender.Send(e)
+	return e
 }
 
 // followups is what the tasks recorded as found but not done, in the
@@ -205,6 +213,10 @@ func (s *Server) handleCompanion(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 401, fmt.Errorf("missing or wrong companion token — pair with `fride pair-companion`"))
 		return
 	}
+	if rest == "buckets" || strings.HasPrefix(rest, "buckets/") {
+		s.companionBuckets(w, r, strings.Trim(strings.TrimPrefix(rest, "buckets"), "/"))
+		return
+	}
 	parts := strings.Split(rest, "/")
 	switch {
 	case rest == "info" && r.Method == http.MethodGet:
@@ -281,6 +293,8 @@ func (s *Server) companionInfo(w http.ResponseWriter) {
 		"webhook_url": s.companionWebhook(), "orchestrator": s.orch != nil,
 		// The companion pushes identities only to a FrIDE that says it takes them.
 		"git_identities": true,
+		// And work for buckets only to one that says it has the routes.
+		"buckets": s.buckets != nil,
 	})
 }
 
@@ -331,6 +345,10 @@ func (s *Server) companionCreate(w http.ResponseWriter, r *http.Request) {
 	if len(req.Repos) > 0 {
 		for _, name := range req.Repos {
 			if _, ok := s.cfg.Repo(name); !ok {
+				if why := s.engine.engineRepoState(name); why != "" {
+					writeErr(w, 503, errors.New(why))
+					return
+				}
 				writeErr(w, 400, fmt.Errorf("no repository %q under this computer's base folders", name))
 				return
 			}
@@ -342,6 +360,9 @@ func (s *Server) companionCreate(w http.ResponseWriter, r *http.Request) {
 	source := req.Source
 	if source == "" {
 		source = "companion"
+	}
+	if s.engine != nil {
+		source = companionSource + source
 	}
 	v, existing, err := s.orch.ReceiveAs(source, req.Ref, text, req.GitIdentity, true)
 	if err != nil {
